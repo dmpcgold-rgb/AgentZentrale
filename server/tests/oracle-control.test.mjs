@@ -48,3 +48,9 @@ test('daily horizon accepts exactly one day and rejects mixed units',()=>{
  assert.equal(normalizeHostStatus(v,now).daysAhead,1);
  assert.equal(normalizeHostStatus({...v,daysAhead:2},now).daysAhead,null);
 });
+
+test('independent schedule days are validated',()=>{
+ const b={action:'schedule',time:'00:02',confirm:'WESTBAHN-STEUERUNG'};
+ assert.deepEqual(validateControl({...b,scheduleDays:[7,1,3]}),{action:'schedule',time:'00:02',scheduleDays:[1,3,7]});
+ for(const scheduleDays of [[],[0],[8],[1,1],['1'],null,'Mon'])assert.throws(()=>validateControl({...b,scheduleDays}));
+});
