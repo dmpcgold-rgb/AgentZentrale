@@ -4,6 +4,11 @@ import {join} from 'node:path';
 export function validateControl(body){
  if(!body||body.confirm!=='WESTBAHN-STEUERUNG'||!['pause','resume','schedule','horizon','book_now','stop_booking'].includes(body.action))throw new Error('Ungültige Steuerungsfreigabe.');
  if(body.action==='schedule'&&(typeof body.time!=='string'||!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(body.time)))throw new Error('Uhrzeit muss HH:MM sein.');
+ if(body.action==='schedule'&&body.scheduleDays!==undefined){
+  const d=body.scheduleDays;
+  if(!Array.isArray(d)||!d.length||d.length>7||new Set(d).size!==d.length||!d.every(x=>Number.isInteger(x)&&x>=1&&x<=7))throw new Error('Ungültige Wochentage.');
+  return {action:'schedule',time:body.time,scheduleDays:[...d].sort((a,b)=>a-b)};
+ }
  if(body.action==='horizon'){
   if(body.days!=null){
    if(body.days!==1||body.weeks!=null||body.months!=null)throw new Error('Tagesvorlauf muss genau 1 Tag betragen.');
