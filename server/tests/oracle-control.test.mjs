@@ -37,3 +37,14 @@ test('weekly horizon accepts only one to three weeks and preserves month compati
  assert.equal(normalizeHostStatus(v,now).weeksAhead,2);
  assert.equal(normalizeHostStatus({...v,weeksAhead:4},now).weeksAhead,null);
 });
+
+test('daily horizon accepts exactly one day and rejects mixed units',()=>{
+ const base={action:'horizon',confirm:'WESTBAHN-STEUERUNG'};
+ assert.deepEqual(validateControl({...base,days:1}),{action:'horizon',days:1});
+ for(const days of [0,2,-1,1.5,'1',true])assert.throws(()=>validateControl({...base,days}));
+ assert.throws(()=>validateControl({...base,days:1,weeks:1}));
+ assert.throws(()=>validateControl({...base,days:1,months:1}));
+ const now=Date.now(),v={timestamp:new Date(now).toISOString(),timer:{ActiveState:'active'},service:{ActiveState:'inactive'},daysAhead:1};
+ assert.equal(normalizeHostStatus(v,now).daysAhead,1);
+ assert.equal(normalizeHostStatus({...v,daysAhead:2},now).daysAhead,null);
+});
