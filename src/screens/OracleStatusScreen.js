@@ -72,9 +72,9 @@ export default function OracleStatusScreen(){
  const [weeks,setWeeks]=useState(null);
  const [daily,setDaily]=useState(false);
  useEffect(()=>{if(host){setDaily(host.daysAhead===1);setWeeks(host.daysAhead===1?null:host.weeksAhead||null);if(host.monthsAhead)setMonths(String(host.monthsAhead));}},[host?.daysAhead,host?.weeksAhead,host?.monthsAhead]);
- const timerTime=host?.timer?.scheduleTime||((host?.timer?.next||'').match(/\b([01]\d|2[0-3]):[0-5]\d(?::\d\d)?\b/)||[])[0]?.slice(0,5)||'';
+ const timerTime=host?.timer?.scheduleTime||'';
  useEffect(()=>{setTime(timerTime);},[timerTime]);
- const adjustTime=(part,delta)=>{const [h,m]=(time||timerTime||'00:00').split(':').map(Number);setTime(String(part==='hour'?(h+delta+24)%24:h).padStart(2,'0')+':'+String(part==='minute'?(m+delta+60)%60:m).padStart(2,'0'));};
+ const adjustTime=(part,delta)=>{const [h,m]=(/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(time)?time:timerTime||'00:00').split(':').map(Number);setTime(String(part==='hour'?(h+delta+24)%24:h).padStart(2,'0')+':'+String(part==='minute'?(m+delta+60)%60:m).padStart(2,'0'));};
  const pendingAction=useRef(null), sending=useRef(false), refreshing=useRef(false), checking=useRef(false);
  const refresh=useCallback(async()=>{
   if(refreshing.current||sending.current)return;
