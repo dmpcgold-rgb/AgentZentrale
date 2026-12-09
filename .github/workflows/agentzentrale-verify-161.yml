@@ -1,0 +1,40 @@
+name: Verify already signed AgentZentrale 1.6.1
+on:
+  push:
+    branches: [agentzentrale/chat-tools-1.6.1]
+    paths:
+      - '.github/workflows/agentzentrale-verify-161.yml'
+      - 'scripts/chat-android-verify.py'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify-signed-update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify the two immutable signed builds
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir predecessor candidate
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15599464675/zip" > "$RUNNER_TEMP/previous.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16342319714/zip" > "$RUNNER_TEMP/candidate.zip"
+          echo "becd75a82ff89bea85f6962ad1b4685d66a204e6909e0d59e055364eb443c529  $RUNNER_TEMP/previous.zip" | sha256sum -c
+          echo "bc6b9247433105214d6d27f44732e3fdb42cb7d374e8ad3875d2a5004e2cbc58  $RUNNER_TEMP/candidate.zip" | sha256sum -c
+          unzip -p "$RUNNER_TEMP/previous.zip" AgentZentrale-1.5.4-release.apk > predecessor/AgentZentrale-1.5.4-release.apk
+          unzip "$RUNNER_TEMP/candidate.zip" -d candidate
+          (cd candidate && sha256sum -c SHA256SUMS.txt && cat SHA256SUMS.txt)
+          sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel on
+          script: python3 scripts/chat-android-verify.py
