@@ -4,6 +4,16 @@
 
 **Status:** Aktualisierter React-Native-/Expo-Quellcode mit funktionierendem lokalen Aufgabensystem, zusätzlichem KI-Chat und einem optionalen eigenständigen Server für die OpenAI- und GitHub-APIs. Der Server und alle externen Konten sind **noch nicht eingerichtet oder produktiv verbunden**. Der GitHub-Agent wurde mit simulierten API-Antworten getestet; die echte GitHub-/OpenAI-Integration sowie ein echter Android-Build wurden in dieser Umgebung **nicht** end-to-end getestet. Es liegt **noch keine APK** vor.
 
+## AgentZentrale 1.6: direkt in den Chat
+
+Die App startet im Chat. „Aufgabe: …“ und „Notiz: …“ bleiben auf dem Gerät.
+Recherche, Termin- und E-Mail-Entwürfe erscheinen zuerst unter „Freigaben“;
+kein Chattext sendet eine E-Mail, bucht Tickets oder schreibt in GitHub.
+Antworten kennzeichnen den tatsächlich genutzten Agenten und das Ergebnis.
+Freie Fragen sind nur mit dem vorhandenen konfigurierten KI-Server möglich.
+Lokale Chatbefehle und fehlgeschlagene Anfragen gehen nicht in dessen Verlauf.
+„Mehr“ führt weiter zu GitHub und WESTbahn; Backend und Buchungsregeln bleiben unverändert.
+
 ## Was funktioniert
 
 | Bereich | V1.2 | Voraussetzungen |

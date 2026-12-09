@@ -66,7 +66,7 @@ export default function HubScreen({ navigation }) {
         <Heading subtitle="Verbinde dich mit spezialisierten Agenten">Online-Agenten</Heading>
         <View style={{ gap: 9 }}>
           <ActionButton title="KI-Chat öffnen" icon="chatbubbles-outline" onPress={() => navigation.navigate('KI')} />
-          <ActionButton title="GitHub-Agent öffnen" secondary icon="code-slash-outline" onPress={() => navigation.navigate('GitHub')} />
+          <ActionButton title="GitHub-Agent öffnen" secondary icon="code-slash-outline" onPress={() => navigation.getParent()?.navigate('GitHub')} />
           <ActionButton title="WESTbahn Live-Bericht öffnen" secondary icon="train-outline" onPress={() => navigation.getParent()?.navigate('WESTbahn')} />
           <ActionButton title="Aktionsverlauf" secondary icon="time-outline" onPress={() => navigation.getParent()?.navigate('Verlauf')} />
         </View>

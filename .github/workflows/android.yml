@@ -2,11 +2,13 @@ name: Build Android Release APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, agentzentrale/dot-chat-1.6]
     paths:
       - 'App.js'
       - 'index.js'
       - 'src/**'
+      - 'tests/**'
+      - 'scripts/chat-android-smoke.py'
       - 'app.json'
       - 'package.json'
       - 'package-lock.json'
@@ -19,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -127,11 +129,55 @@ jobs:
           test -n "$APK"
           SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           mkdir -p artifacts
-          "$SIGNER" sign --ks "$KS" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out artifacts/AgentZentrale-1.5.4-release.apk "$APK"
-          "$SIGNER" verify --verbose --print-certs artifacts/AgentZentrale-1.5.4-release.apk
+          "$SIGNER" sign --ks "$KS" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out artifacts/AgentZentrale-1.6.0-release.apk "$APK"
+          "$SIGNER" verify --verbose --print-certs artifacts/AgentZentrale-1.6.0-release.apk > "$RUNNER_TEMP/az-signer.txt"
+          cat "$RUNNER_TEMP/az-signer.txt"
+          grep -F 'certificate SHA-256 digest: d66cb2806aafe594e97486aaf98d3ed087cf092250a19ffd501df92e0f9b961d' "$RUNNER_TEMP/az-signer.txt"
+          AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -n 1)
+          "$AAPT" dump badging artifacts/AgentZentrale-1.6.0-release.apk > "$RUNNER_TEMP/az-badging.txt"
+          grep -F "package: name='at.agentzentrale.mobile' versionCode='24' versionName='1.6.0'" "$RUNNER_TEMP/az-badging.txt"
+          (cd artifacts && sha256sum AgentZentrale-1.6.0-release.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: AgentZentrale-Release-1.5.4
-          path: artifacts/AgentZentrale-1.5.4-release.apk
+          name: AgentZentrale-Release-1.6.0
+          path: |
+            artifacts/AgentZentrale-1.6.0-release.apk
+            artifacts/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 90
+
+  chat-update:
+    if: github.ref == 'refs/heads/agentzentrale/dot-chat-1.6'
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: AgentZentrale-Release-1.6.0
+          path: candidate
+      - name: Verify candidate and fetch previous signed build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd candidate && sha256sum -c SHA256SUMS.txt)
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15599464675/zip" > "$RUNNER_TEMP/az-previous.zip"
+          echo "becd75a82ff89bea85f6962ad1b4685d66a204e6909e0d59e055364eb443c529  $RUNNER_TEMP/az-previous.zip" | sha256sum -c
+          mkdir predecessor
+          unzip -p "$RUNNER_TEMP/az-previous.zip" AgentZentrale-1.5.4-release.apk > predecessor/AgentZentrale-1.5.4-release.apk
+          sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel on
+          script: python3 scripts/chat-android-smoke.py

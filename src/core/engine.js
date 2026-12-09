@@ -92,6 +92,12 @@ export function updateState(state, event) {
     case 'CHAT_MESSAGE': {
       const entry = { id: event.id, role: event.role, content: event.content, at: now };
       if (!['user', 'assistant'].includes(entry.role) || typeof entry.content !== 'string') return state;
+      if (['local', 'remote', 'failed'].includes(event.scope)) entry.scope = event.scope;
+      if (entry.role === 'assistant') {
+        if (typeof event.agent === 'string') entry.agent = event.agent.slice(0, 60);
+        if (typeof event.status === 'string') entry.status = event.status.slice(0, 40);
+        if (['Aufgaben', 'Freigaben'].includes(event.destination)) entry.destination = event.destination;
+      }
       return { ...state, chat: [...state.chat, entry].slice(-40) };
     }
     case 'CLEAR_CHAT':

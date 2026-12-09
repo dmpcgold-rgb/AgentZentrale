@@ -20,11 +20,11 @@ import SettingsScreen from './src/screens/SettingsScreen';
 
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
-const icons = { Zentrale: 'grid-outline', KI: 'chatbubbles-outline', GitHub: 'logo-github', Aufgaben: 'checkbox-outline', Freigaben: 'shield-checkmark-outline' };
+const icons = { Zentrale: 'ellipsis-horizontal-outline', KI: 'chatbubbles-outline', Aufgaben: 'checkbox-outline', Freigaben: 'shield-checkmark-outline' };
 const appTheme = { ...DarkTheme, colors: { ...DarkTheme.colors, background: T.bg, card: T.surface, text: T.text, border: T.line, primary: T.accent } };
 
 function Tabs() {
-  return <Tab.Navigator screenOptions={({ route }) => ({
+  return <Tab.Navigator initialRouteName="KI" screenOptions={({ route }) => ({
     headerShown: false,
     tabBarActiveTintColor: T.accent,
     tabBarInactiveTintColor: T.muted,
@@ -33,11 +33,10 @@ function Tabs() {
     tabBarStyle: { backgroundColor: T.surface, borderTopColor: T.line, height: 70, paddingTop: 8, paddingBottom: 10 },
     tabBarIcon: ({ color, size }) => <Ionicons name={icons[route.name]} size={size} color={color} />
   })}>
-    <Tab.Screen name="Zentrale" component={HubScreen} />
-    <Tab.Screen name="KI" component={ChatScreen} />
-    <Tab.Screen name="GitHub" component={GitHubScreen} />
+    <Tab.Screen name="KI" component={ChatScreen} options={{ title: 'Chat' }} />
     <Tab.Screen name="Aufgaben" component={TasksScreen} />
     <Tab.Screen name="Freigaben" component={ApprovalsScreen} />
+    <Tab.Screen name="Zentrale" component={HubScreen} options={{ title: 'Mehr' }} />
   </Tab.Navigator>;
 }
 
@@ -49,6 +48,7 @@ export default function App() {
       <NavigationContainer theme={appTheme}>
         <Stack.Navigator screenOptions={{ headerStyle: { backgroundColor: T.surface }, headerTintColor: T.text, contentStyle: { backgroundColor: T.bg } }}>
           <Stack.Screen name="Haupt" component={Tabs} options={{ headerShown: false }} />
+          <Stack.Screen name="GitHub" component={GitHubScreen} options={{ title: "GitHub-Agent" }} />
           <Stack.Screen name="Einstellungen" component={SettingsScreen} />
           <Stack.Screen name="Verlauf" component={HistoryScreen} />
           <Stack.Screen name="WESTbahn" component={OracleStatusScreen} />
