@@ -4,7 +4,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useData } from '../store/DataContext';
 import { useRemote } from '../store/RemoteContext';
-import { remoteHistory, routeConversation, suggestions } from '../core/conversation';
+import { inspectCapabilities, readGithubPreview, remoteHistory, routeConversation, suggestions } from '../core/conversation';
 import { T } from '../theme';
 import { ActionButton, Body, Card, Muted, styles } from '../components/Kit';
 
@@ -16,6 +16,7 @@ export default function ChatScreen({ navigation }) {
   const [pending, setPending] = useState(null);
   const [hint, setHint] = useState('');
   const [menu, setMenu] = useState(false);
+  const [filePreview, setFilePreview] = useState(null);
   const busy = useRef(false), list = useRef(null), input = useRef(null);
   const open = name => navigation.getParent()?.navigate(name);
   const approvals = data.approvals.filter(item => item.status === 'pending').length;
@@ -28,6 +29,7 @@ export default function ChatScreen({ navigation }) {
     if (turn.action === 'ignore') return;
     if (turn.action === 'hint') { setHint(turn.message); return; }
     setHint('');
+    setFilePreview(null);
     if (turn.action === 'local') {
       const result = submitCommand(turn.message);
       save('user', turn.message, 'local');
@@ -40,7 +42,30 @@ export default function ChatScreen({ navigation }) {
     }
     busy.current = true;
     setText('');
-    setPending({id:uid(), role:'user', content:turn.message});
+    setPending({id:uid(), role:'user', content:turn.message, tool: turn.action === 'tool',
+      activity: turn.tool === 'capabilities' ? 'Fähigkeiten werden geprüft …'
+        : turn.tool === 'github-file' ? 'GitHub-Datei wird gelesen …' : 'KI-Assistent antwortet …'});
+    if (turn.action === 'tool') {
+      // Both command and summary are local-scope: no provider output reaches the KI.
+      save('user', turn.message, 'local');
+      try {
+        if (turn.tool === 'capabilities') {
+          const result = await inspectCapabilities(turn.connected, request);
+          save('assistant', result.text, 'local', {
+            agent:'Fähigkeiten', status: result.verified ? 'Gateway geprüft' : 'Lokaler Status',
+          });
+        } else if (turn.tool === 'github-file') {
+          const result = await readGithubPreview(turn, request);
+          setFilePreview(result);
+          save('assistant', 'Datei gelesen: ' + result.name + ' · Stand ' + result.sha + '. Die Vorschau wird nicht gespeichert und nicht an die KI gesendet.',
+            'local', {agent:'GitHub', status:'Gelesen'});
+        }
+      } catch {
+        save('assistant', 'Datei nicht gelesen. Prüfe, ob der Server erreichbar, der Pfad korrekt und das Konto freigegeben ist.',
+          'local', {agent:'GitHub', status:'Nicht abgeschlossen'});
+      } finally { busy.current = false; setPending(null); }
+      return;
+    }
     try {
       const result = await request('/chat', {
         method:'POST', body:{message:turn.message, history:remoteHistory(data.chat)},
@@ -57,6 +82,7 @@ export default function ChatScreen({ navigation }) {
   function clearHistory() {
     if (busy.current) return;
     setMenu(false);
+    setFilePreview(null);
     Alert.alert('Chatverlauf löschen?', 'Nur die Chatnachrichten werden gelöscht. Aufgaben, Notizen und Freigaben bleiben erhalten.', [
       {text:'Abbrechen', style:'cancel'},
       {text:'Löschen', style:'destructive', onPress:() => apply({type:'CLEAR_CHAT'})},
@@ -65,14 +91,14 @@ export default function ChatScreen({ navigation }) {
   function inject(prompt) {
     setText(prompt); setHint(''); input.current?.focus();
   }
-  const visible = pending ? [...data.chat, pending] : data.chat;
+  const visible = pending && !pending.tool ? [...data.chat, pending] : data.chat;
   return <SafeAreaView edges={['top']} style={s.screen}>
     <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <View style={s.header}>
         <View style={s.avatar}><Ionicons name="sparkles-outline" color={T.accent} size={23}/></View>
         <View style={s.flex}>
           <Text accessibilityRole="header" style={s.title}>AgentZentrale</Text>
-          <Muted>{loading ? 'Verbindung wird geprüft' : connected ? 'Lokal & KI verfügbar' : 'Lokale Agenten bereit'}</Muted>
+          <Muted>{loading ? 'Einstellungen werden geladen' : connected ? 'Gateway gespeichert' : 'Lokale Funktionen bereit'}</Muted>
         </View>
         <Pressable accessibilityRole="button" accessibilityLabel="Chat-Optionen" accessibilityState={{expanded:menu}}
           style={s.icon} onPress={() => setMenu(v => !v)}>
@@ -103,8 +129,15 @@ export default function ChatScreen({ navigation }) {
           {item.destination ? <ActionButton secondary title={item.destination + ' öffnen'} style={s.destination}
             onPress={() => navigation.navigate(item.destination)}/> : null}
         </View>)}
+        {filePreview ? <Card style={s.preview}>
+          <Text style={s.label}>GitHub · Dateivorschau (nur lesen)</Text>
+          <Muted>{filePreview.name} · Stand {filePreview.sha}</Muted>
+          <Text selectable style={s.fileText}>{filePreview.text || '(leere Datei)'}</Text>
+          {filePreview.truncated ? <Muted>Vorschau begrenzt auf 3.600 Zeichen.</Muted> : null}
+          <ActionButton title="Vorschau schließen" secondary onPress={() => setFilePreview(null)}/>
+        </Card> : null}
         {pending ? <View style={s.working} accessibilityLiveRegion="polite">
-          <ActivityIndicator color={T.accent}/><Muted>KI-Assistent antwortet …</Muted>
+          <ActivityIndicator color={T.accent}/><Muted>{pending.activity}</Muted>
         </View> : null}
       </ScrollView>
       <View style={s.composer}>
@@ -119,13 +152,15 @@ export default function ChatScreen({ navigation }) {
             <Ionicons name="arrow-up" size={23} color={T.accentText}/>
           </Pressable>
         </View>
-        {connected ? <Muted style={s.privacy}>Freie Fragen gehen an deinen KI-Server. Lokale Befehle bleiben hier.</Muted> : null}
+        {connected ? <Muted style={s.privacy}>Freie Fragen gehen an den KI-Server. GitHub-Vorschauen bleiben außerhalb des KI-Verlaufs.</Muted> : null}
       </View>
     </KeyboardAvoidingView>
   </SafeAreaView>;
 }
 
 const s = StyleSheet.create({
+  preview: {gap:8, marginTop:8},
+  fileText: {color:T.text, fontFamily:Platform.OS === 'android' ? 'monospace' : 'Courier', fontSize:12, lineHeight:18},
   screen:{flex:1, backgroundColor:T.bg}, flex:{flex:1},
   header:{paddingHorizontal:15,paddingVertical:9,flexDirection:'row',alignItems:'center',gap:10,borderBottomWidth:1,borderBottomColor:T.line},
   avatar:{height:43,width:43,borderRadius:15,backgroundColor:T.surface2,alignItems:'center',justifyContent:'center'},

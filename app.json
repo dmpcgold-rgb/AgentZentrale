@@ -3,12 +3,12 @@
     "name": "AgentZentrale",
     "slug": "agentzentrale",
     "scheme": "agentzentrale",
-    "version": "1.6.0",
+    "version": "1.6.1",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "android": {
       "package": "at.agentzentrale.mobile",
-      "versionCode": 24,
+      "versionCode": 25,
       "permissions": [],
       "adaptiveIcon": {
         "foregroundImage": "./assets/agentzentrale-adaptive.png",

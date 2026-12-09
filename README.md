@@ -145,3 +145,8 @@ Server läuft dauerhaft und nur eine Instanz nutzt das Ledger. Montag ab 07:00 (
 
 ## V1.4: Eigener Cloud-Browser
 Die Browser-Suche ist unabhängig vom echten Buchungsadapter. Sie öffnet die offizielle WESTbahn-Website in Chromium, unterstützt ein geschütztes dauerhaftes Browserprofil und versucht eine eindeutig erkennbare Verbindungssuche ohne Checkout. Einrichtung: [server/browser/README.md](server/browser/README.md). Live-Buchungen und der Wochenplan bleiben ohne verifizierten Anbieteradapter deaktiviert. Keine Zahlungsdaten in der App.
+
+### Werkzeuge direkt im Chat
+
+- `Fähigkeiten prüfen`: Zeigt die Offline-Funktionen und testet, ob das gespeicherte Gateway erreichbar ist. Ein gemeldetes KI-/GitHub-Setup ist noch kein bestätigter Zugriff auf diese Dienste.
+- `GitHub-Datei: dmpcgold-rgb/AgentZentrale README.md`: Ruft ausschließlich die angegebene Textdatei über das vorhandene Gateway ab. Der Chat lässt `dmpcgold-rgb` und `dmpcwien` zu; das Gateway prüft seine eigene Freigabe und den GitHub-Zugriff erneut. Bekannte Schlüssel- und Anmeldedateien sind im Chat gesperrt. Die Vorschau zeigt höchstens 3.600 Zeichen. Dateitext wird weder gespeichert noch als KI-Kontext oder Anweisung verwendet. Nur Dateiname und gelesener Dateistand bleiben im lokalen Chatverlauf.
