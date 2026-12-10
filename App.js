@@ -8,6 +8,7 @@ import { StatusBar } from 'expo-status-bar';
 import { DataProvider } from './src/store/DataContext';
 import { RemoteProvider } from './src/store/RemoteContext';
 import ChatScreen from './src/screens/ChatScreen';
+import MarketScreen from './src/screens/MarketScreen';
 import GitHubScreen from './src/screens/GitHubScreen';
 import { T } from './src/theme';
 import HubScreen from './src/screens/HubScreen';
@@ -48,6 +49,7 @@ export default function App() {
       <NavigationContainer theme={appTheme}>
         <Stack.Navigator screenOptions={{ headerStyle: { backgroundColor: T.surface }, headerTintColor: T.text, contentStyle: { backgroundColor: T.bg } }}>
           <Stack.Screen name="Haupt" component={Tabs} options={{ headerShown: false }} />
+          <Stack.Screen name="Markt" component={MarketScreen} options={{ title: "Markt-Agent" }} />
           <Stack.Screen name="GitHub" component={GitHubScreen} options={{ title: "GitHub-Agent" }} />
           <Stack.Screen name="Einstellungen" component={SettingsScreen} />
           <Stack.Screen name="Verlauf" component={HistoryScreen} />

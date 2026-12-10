@@ -2,13 +2,14 @@ name: Build Android Release APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, agentzentrale/chat-tools-1.6.1, agentzentrale/local-workspace-1.6.2, agentzentrale/chat-send-github-1.6.3, agentzentrale/github-projects-1.6.4]
+    branches: [main, agentzentrale/chat-tools-1.6.1, agentzentrale/local-workspace-1.6.2, agentzentrale/chat-send-github-1.6.3, agentzentrale/github-projects-1.6.4, agentzentrale/markt-agent-1.6.5]
     paths:
       - 'App.js'
       - 'index.js'
       - 'src/**'
       - 'tests/**'
       - 'scripts/chat-android-smoke.py'
+      - 'scripts/market-android-smoke.py'
       - 'app.json'
       - 'package.json'
       - 'package-lock.json'
@@ -129,25 +130,25 @@ jobs:
           test -n "$APK"
           SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           mkdir -p artifacts
-          "$SIGNER" sign --ks "$KS" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out artifacts/AgentZentrale-1.6.4-release.apk "$APK"
-          "$SIGNER" verify --verbose --print-certs artifacts/AgentZentrale-1.6.4-release.apk > "$RUNNER_TEMP/az-signer.txt"
+          "$SIGNER" sign --ks "$KS" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out artifacts/AgentZentrale-1.6.5-release.apk "$APK"
+          "$SIGNER" verify --verbose --print-certs artifacts/AgentZentrale-1.6.5-release.apk > "$RUNNER_TEMP/az-signer.txt"
           cat "$RUNNER_TEMP/az-signer.txt"
           grep -F 'certificate SHA-256 digest: d66cb2806aafe594e97486aaf98d3ed087cf092250a19ffd501df92e0f9b961d' "$RUNNER_TEMP/az-signer.txt"
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -n 1)
-          "$AAPT" dump badging artifacts/AgentZentrale-1.6.4-release.apk > "$RUNNER_TEMP/az-badging.txt"
-          grep -F "package: name='at.agentzentrale.mobile' versionCode='28' versionName='1.6.4'" "$RUNNER_TEMP/az-badging.txt"
-          (cd artifacts && sha256sum AgentZentrale-1.6.4-release.apk > SHA256SUMS.txt)
+          "$AAPT" dump badging artifacts/AgentZentrale-1.6.5-release.apk > "$RUNNER_TEMP/az-badging.txt"
+          grep -F "package: name='at.agentzentrale.mobile' versionCode='29' versionName='1.6.5'" "$RUNNER_TEMP/az-badging.txt"
+          (cd artifacts && sha256sum AgentZentrale-1.6.5-release.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: AgentZentrale-Release-1.6.4
+          name: AgentZentrale-Release-1.6.5
           path: |
-            artifacts/AgentZentrale-1.6.4-release.apk
+            artifacts/AgentZentrale-1.6.5-release.apk
             artifacts/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 90
 
   chat-update:
-    if: github.ref == 'refs/heads/agentzentrale/github-projects-1.6.4'
+    if: github.ref == 'refs/heads/agentzentrale/markt-agent-1.6.5'
     needs: apk
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -158,7 +159,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: AgentZentrale-Release-1.6.4
+          name: AgentZentrale-Release-1.6.5
           path: candidate
       - name: Verify candidate and fetch previous signed build
         shell: bash
@@ -167,10 +168,10 @@ jobs:
         run: |
           set -euo pipefail
           (cd candidate && sha256sum -c SHA256SUMS.txt)
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16422013278/zip" > "$RUNNER_TEMP/az-previous.zip"
-          echo "58d974231aa1b912e5f3daf60b8dde3f14677a367168b7e802b2af07132c3c1c  $RUNNER_TEMP/az-previous.zip" | sha256sum -c
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16432717037/zip" > "$RUNNER_TEMP/az-previous.zip"
+          echo "7b9eb8fa2efbbeaff929d2f8cae6a355ea6043b82b69f9ed43dc4fe3a624bf60  $RUNNER_TEMP/az-previous.zip" | sha256sum -c
           mkdir predecessor
-          unzip -p "$RUNNER_TEMP/az-previous.zip" AgentZentrale-1.6.3-release.apk > predecessor/AgentZentrale-1.6.3-release.apk
+          unzip -p "$RUNNER_TEMP/az-previous.zip" AgentZentrale-1.6.4-release.apk > predecessor/AgentZentrale-1.6.4-release.apk
           sudo chmod a+rw /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -180,4 +181,4 @@ jobs:
           profile: pixel_6
           emulator-boot-timeout: 420
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel on
-          script: python3 scripts/chat-android-smoke.py
+          script: python3 scripts/market-android-smoke.py

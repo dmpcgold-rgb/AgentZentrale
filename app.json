@@ -3,12 +3,12 @@
     "name": "AgentZentrale",
     "slug": "agentzentrale",
     "scheme": "agentzentrale",
-    "version": "1.6.4",
+    "version": "1.6.5",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "android": {
       "package": "at.agentzentrale.mobile",
-      "versionCode": 28,
+      "versionCode": 29,
       "permissions": [],
       "adaptiveIcon": {
         "foregroundImage": "./assets/agentzentrale-adaptive.png",
@@ -16,7 +16,8 @@
       }
     },
     "plugins": [
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-notifications"
     ],
     "extra": {
       "mode": "local-agents-plus-server"

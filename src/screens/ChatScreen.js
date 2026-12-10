@@ -34,6 +34,11 @@ export default function ChatScreen({ navigation }) {
     if (busy.current) return;
     const turn = routeConversation(draft.current, connected, data.chat);
     if (turn.action === 'ignore') return;
+    if (turn.action === 'market') {
+      changeDraft('');setHint('');
+      navigation.getParent()?.navigate('Markt',{view:turn.view});
+      return;
+    }
     if (turn.action === 'hint') { setHint(turn.message); return; }
     setHint('');
     setFilePreview(null);

@@ -165,3 +165,6 @@ Die Browser-Suche ist unabhängig vom echten Buchungsadapter. Sie öffnet die of
 
 ### GitHub-Projekte im Chat (1.6.4)
 „Such auf GitHub nach Gym Coach“ filtert nach Projektnamen auf dem Gerät. Die App fragt nur die öffentlichen Listen der freigegebenen Konten am vorhandenen Gateway ab (je maximal 50 zuletzt aktualisierte Projekte). Bei mehreren Treffern kannst du das richtige Konto und danach die Datei auswählen. „GitHub-Projekt: Konto/Repository“ öffnet den Hauptordner direkt, wenn dein Gateway das Repository lesen darf. Vorschauen bleiben lokal; die Suche ändert nichts auf GitHub.
+
+### Markt-Agent · 1.6.5
+Unter **Mehr → Markt und Welt** oder über „Markt-Agent“ / „Weltnachrichten“ im Chat. Öffentliche Kursreihen ohne Massive, Prognose oder Broker: Schluss-/Referenzwerte, 1/5/20 Handelstage, Darstellung der letzten 21 Werte und direkt verlinkte Quellen. Nachrichtentitel stammen aus angegebenen Originalfeeds, bevorzugt auf Deutsch. Bei Fehlern wird der letzte verfügbare Wert pro Quelle als gespeichert markiert. Optional Benachrichtigungsfreigabe für ungewöhnliche Marktbewegungen und offizielle Zinsbeschlüsse (Wiener Ruhezeit 22–7 Uhr); Android WorkManager prüft nach Akku-/Netzbedingungen, kein Echtzeitdienst. Keine Änderung an Oracle, WESTbahn, Aufgaben, GitHub oder Freigaben.

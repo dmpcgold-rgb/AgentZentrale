@@ -9,6 +9,7 @@ export const suggestions = Object.freeze([
   { label: 'Aufgabe', prompt: 'Aufgabe: ' },
   { label: 'Notiz', prompt: 'Notiz: ' },
   { label: 'Fähigkeiten', prompt: 'Fähigkeiten prüfen' },
+  { label: 'Markt und Welt', prompt: 'Marktüberblick' },
   { label: 'GitHub-Projekt', prompt: 'GitHub-Projekt: ' },
   { label: 'Recherche', prompt: 'Recherchiere: ' },
 ]);
@@ -17,6 +18,11 @@ export function routeConversation(input, connected, chat = []) {
   const message = typeof input === 'string' ? input.trim() : '';
   if (!message) return { action: 'ignore' };
   if (message.length > 4000) return { action: 'hint', message: 'Die Nachricht darf höchstens 4.000 Zeichen haben.' };
+  if(/^(?:kauf(?:e)?|verkauf(?:e)?|trade|order(?:e)?)\b[^\n]{0,150}(?:aktie|aktien|etf|wertpapier|börse|order)\b/iu.test(message))
+    return {action:'hint',message:'Der Markt-Agent beobachtet und analysiert. Er kauft oder verkauft keine Wertpapiere.'};
+  const news = /^(?:(?:zeig(?:e)?(?: mir)?|öffne)\s+(?:die\s+)?)?(?:weltnachrichten|was gibt es neues (?:auf der welt|weltweit))[?!. ]*$/iu.test(message);
+  if(news||/^(?:(?:zeig(?:e)?(?: mir)?|öffne)\s+(?:den\s+)?)?(?:marktüberblick|markt-agent|markt und welt|aktientrends|wie stehen die märkte)[?!. ]*$/iu.test(message))
+    return {action:'market',message,view:news?'news':'market'};
   const fact = quickFact(message, chat);
   if (fact) return fact;
   const workspace = localWorkspaceIntent(message);
