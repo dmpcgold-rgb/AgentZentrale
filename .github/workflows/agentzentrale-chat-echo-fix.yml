@@ -1,0 +1,188 @@
+name: "AgentZentrale: verify and fix chat echo"
+on:
+  push:
+    branches: [ops/agentzentrale-chat-quality-20261210]
+    paths: ['.github/workflows/agentzentrale-chat-echo-fix.yml']
+permissions:
+  contents: read
+concurrency:
+  group: oracle-agentzentrale-deploy
+  cancel-in-progress: false
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Verify and switch only the private chat route
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+            echo "Configured SSH access not available"; exit 1
+          fi
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+          ssh-keygen -y -f "$tmp/key" </dev/null >/dev/null 2>&1 || { echo "Configured SSH key not usable"; exit 1; }
+          if ! timeout 300 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -s' > "$tmp/report" 2> "$tmp/err" <<'REMOTE'
+          bash -s <<'CHECK_END' || true
+          set -Eeuo pipefail
+          umask 077
+          root=/var/lib/agentzentrale-local-ai
+          old=az-private-chat-relay
+          candidate=az-private-chat-relay-v2
+          prod=agentzentrale-agentzentrale-1
+          net=az-local-chat-only
+          model=az-local-llama
+          die(){ printf '%s\n' "$1"; exit 1; }
+          exec 9>/run/lock/agentzentrale-local-ai-rollout.lock
+          flock -n 9 || die ECHO_LOCK_BUSY
+          test "$(docker inspect -f '{{.State.Health.Status}}' "$prod")" = healthy || die ECHO_GATEWAY_UNHEALTHY
+          [[ "$(docker inspect -f '{{.State.Running}}' "$old")" == true ]] || die ECHO_ORIGINAL_RELAY_UNAVAILABLE
+          printf '%s  %s\n' b09b3a260623d050c0fce7c141532c71c2c7d755e3996468a84ad2389e06a892 "$root/relay/local-chat.mjs" | sha256sum --status -c || die ECHO_BASELINE_HASH_UNEXPECTED
+          [[ "$(docker network inspect -f '{{.Internal}}' "$net")" == true ]] || die ECHO_MODEL_NETWORK_UNEXPECTED
+          prod_started="$(docker inspect -f '{{.State.StartedAt}}' "$prod")"
+          old_started="$(docker inspect -f '{{.State.StartedAt}}' "$old")"
+          model_started="$(docker inspect -f '{{.State.StartedAt}}' "$model")"
+          prod_image="$(docker inspect -f '{{.Image}}' "$prod")"
+          booking_state="$(systemctl is-active westbahn-booking.timer || true)"
+          ! docker container inspect "$candidate" >/dev/null 2>&1 || die ECHO_CANDIDATE_ALREADY_EXISTS
+          ! ss -H -ltn | grep -Eq ':18789[[:space:]]' || die ECHO_LOCAL_PORT_IN_USE
+          test ! -e "$root/relay-v2" || die ECHO_CANDIDATE_PATH_EXISTS
+          tmp="$(mktemp -d)"
+          staged=no
+          changed=no
+          passed=no
+          cleanup() {
+           rc=$?
+           trap - EXIT
+           if [[ "$passed" != yes ]]; then
+            if [[ "$changed" == yes ]]; then
+             if timeout 12 tailscale serve --bg --https=443 --set-path=/chat http://127.0.0.1:18787 >/dev/null 2>&1 &&
+                tailscale serve status --json | jq -S . | cmp -s - "$tmp/before.sorted"; then
+              echo ECHO_ORIGINAL_CHAT_RESTORED
+             else
+              echo ECHO_RESTORE_NEEDS_MANUAL_CHECK
+              staged=no
+             fi
+            fi
+            if [[ "$staged" == yes ]]; then
+             docker rm -fv "$candidate" >/dev/null 2>&1 || true
+             rm -f -- "$root/relay-v2/local-chat.mjs" "$root/relay-v2/private-chat-relay.mjs" "$root/relay-v2/lib.mjs"
+             rmdir "$root/relay-v2" 2>/dev/null || true
+            fi
+           fi
+           rm -rf -- "$tmp"
+           exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM HUP
+          tailscale serve status --json > "$tmp/before.json"
+          jq -S . "$tmp/before.json" > "$tmp/before.sorted"
+          fqdn="$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")')"
+          [[ "$fqdn" =~ ^[a-z0-9.-]+\.ts\.net$ ]] || die ECHO_TAILSCALE_NAME_INVALID
+          self="$(tailscale ip -4 | head -1)"
+          [[ "$self" =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || die ECHO_TAILSCALE_IP_INVALID
+          jq -e --arg key "$fqdn:443" '
+           (.AllowFunnel // {} | [.[] | select(.==true)] | length==0) and
+           (.Web[$key].Handlers["/"].Proxy | rtrimstr("/")) == "http://127.0.0.1:8787" and
+           .Web[$key].Handlers["/chat"].Proxy == "http://127.0.0.1:18787" and
+           .Web[$key].Handlers["/health"].Proxy == "http://127.0.0.1:18788"
+          ' "$tmp/before.json" >/dev/null || die ECHO_ROUTE_PRECONDITION_FAILED
+          model_ip="$(docker inspect -f '{{(index .NetworkSettings.Networks "az-local-chat-only").IPAddress}}' "$model")"
+          [[ "$model_ip" =~ ^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)[0-9.]+$ ]] || die ECHO_INVALID_MODEL_IP
+          curl --noproxy '*' -fsS --max-time 3 "http://$model_ip:8080/health" >/dev/null || die ECHO_MODEL_UNHEALTHY
+          docker exec "$prod" node -e 'const t=process.env.AGENTZENTRALE_ACCESS_TOKEN;if(typeof t!=="string"||!/^[_A-Za-z0-9.-]{24,120}$/.test(t))process.exit(1);process.stdout.write(t)' > "$tmp/token" || die ECHO_TEST_CREDENTIAL_UNAVAILABLE
+          printf 'header = "Authorization: Bearer %s"\n' "$(cat "$tmp/token")" > "$tmp/curl.conf"
+          rm -f -- "$tmp/token"
+          install -d -m 755 "$root/relay-v2"
+          staged=yes
+          printf '%s' 'LyoqIFB1cmUgdGV4dCBnZW5lcmF0aW9uIG9uIHRoZSBwcml2YXRlIERvY2tlciBuZXR3b3JrLiBObyB0b29scyBvciBzZWNyZXRzLiAqLwppbXBvcnQgeyBBcGlFcnJvciB9IGZyb20gJy4vbGliLm1qcyc7Cgpjb25zdCBvcmlnaW4gPSAnaHR0cDovL2FnZW50emVudHJhbGUtYWk6ODA4MCc7CmNvbnN0IG1vZGVsID0gJ3F3ZW4zLTAuNmInOwpjb25zdCBpbnN0cnVjdGlvbnMgPSAnRHUgYmlzdCBkZXIgQXNzaXN0ZW50IGRlciBBZ2VudFplbnRyYWxlLiBCZWFudHdvcnRlIGRpZSBsZXR6dGUgRnJhZ2UgZGlyZWt0IGF1ZiBEZXV0c2NoLiBOZW5uZSBiZWkgU2FjaGZyYWdlbiBkZW4ga29ua3JldGVuIFdlcnQgbWl0IEVpbmhlaXQsIHdlbm4gZHUgaWhuIHdlacOfdC4gV2llZGVyaG9sZSBkaWUgRnJhZ2UgbmljaHQuIEJlemllaGUga3VyemUgTmFjaGZyYWdlbiBhdWYgZGllIGxldHp0ZSBGcmFnZS4gV2VubiBkdSBkaWUgQW50d29ydCBuaWNodCB3ZWnDn3QsIHNhZyBkYXMgZWhybGljaC4gRHUga2FubnN0IHdlZGVyIGltIEludGVybmV0IHN1Y2hlbiBub2NoIGV4dGVybmUgQWt0aW9uZW4gYXVzZsO8aHJlbi4nOwpjb25zdCByZXRyeUluc3RydWN0aW9ucyA9ICdHaWIgZWluZSBzYWNobGljaGUgQW50d29ydCBhdWYgZGllIGxldHp0ZSBGcmFnZSwgbmljaHQgZGllIEZyYWdlIHNlbGJzdC4gV2VubiBkdSBkaWUgQW50d29ydCBuaWNodCBzaWNoZXIgd2Vpw590LCBzYWdlIG51cjogRGFzIHdlacOfIGljaCBuaWNodCBzaWNoZXIuIEFudHdvcnRlIGt1cnogYXVmIERldXRzY2guIER1IGhhc3Qga2VpbmVuIFp1Z3JpZmYgYXVmIGV4dGVybmUgRGllbnN0ZSB1bmQgZsO8aHJzdCBrZWluZSBBa3Rpb25lbiBhdXMuJzsKY29uc3Qgbm9SZWxpYWJsZUFuc3dlciA9ICdEYXJhdWYgaGFiZSBpY2ggZ2VyYWRlIGtlaW5lIHZlcmzDpHNzbGljaGUgQW50d29ydC4nOwpjb25zdCBxdWVyeSA9IC9eKD86KD86Z3V0fG9rYXl8b2t8YWxzb3xuYSlccyspPyg/OndpZXx3YXN8d298d2VyfHdhbm58d2FydW18d2VzaGFsYnx3aWVzb3x3aWV2aWVsfHdlbGNoXHB7TH0qfCg/OmVya2zDpHJlfHNhZ2UpXHMrbWlyKVxiL3U7CmNvbnN0IGZvbGxvd3VwID0gL14oPzpkYXMgZnJhZyg/OmUpPyBpY2ggZGljaHxkaWUgZnJhZ2Ugc3RlbGxlIGljaCBkaXJ8YW50d29ydGUoPzogYml0dGUpP3xiaXR0ZSBhbnR3b3J0ZXxiZWFudHdvcnRlKD86IGJpdHRlKT8gZGllIGZyYWdlfHVuZCg/OiBqZXR6dCk/fGFudHdvcnQgYml0dGUpJC91Owpjb25zdCBub3JtYWxpemUgPSBzID0+IHMubm9ybWFsaXplKCdORktDJykudG9Mb2NhbGVMb3dlckNhc2UoJ2RlLURFJykucmVwbGFjZSgvW15ccHtMfVxwe059XSsvZ3UsJyAnKS50cmltKCk7CmNvbnN0IHdpdGhvdXRGaWxsZXJzID0gcyA9PiBzLnJlcGxhY2UoL14oPzooPzpndXR8b2theXxva3xhbHNvfG5hfGtsYXJ8Z2VybmV8ZHUgZnJhZ3N0fGRlaW5lIGZyYWdlIGxhdXRldClccyspKy91LCcnKTsKY29uc3QgaXNRdWVyeSA9IHMgPT4gcXVlcnkudGVzdChub3JtYWxpemUocykpIHx8IC9cP1xzKiQvdS50ZXN0KHMpOwpmdW5jdGlvbiBpc0VjaG8odGV4dCwgcXVlc3Rpb24pIHsKICBjb25zdCBjbGVhbj13aXRob3V0RmlsbGVycyhub3JtYWxpemUodGV4dCkpOwogIGNvbnN0IHRhcmdldD13aXRob3V0RmlsbGVycyhub3JtYWxpemUocXVlc3Rpb24pKTsKICByZXR1cm4gaXNRdWVyeShxdWVzdGlvbikgJiYgY2xlYW4ubGVuZ3RoPj0xMCAmJiBjbGVhbj09PXRhcmdldDsKfQpmdW5jdGlvbiB1c2FibGVDb250ZXh0KGhpc3RvcnkpIHsKICBjb25zdCBjb250ZXh0PVtdOwogIGxldCBwcmV2aW91c1F1ZXN0aW9uOwogIGZvcihjb25zdCByb3cgb2YgaGlzdG9yeS5zbGljZSgtOCkpewogICAgaWYoIVsndXNlcicsJ2Fzc2lzdGFudCddLmluY2x1ZGVzKHJvdz8ucm9sZSkgfHwgdHlwZW9mIHJvdy5jb250ZW50IT09J3N0cmluZycpIGNvbnRpbnVlOwogICAgY29uc3QgY29udGVudD1yb3cuY29udGVudC5zbGljZSgwLDMyMCkudHJpbSgpOwogICAgaWYoIWNvbnRlbnQpY29udGludWU7CiAgICBpZihyb3cucm9sZT09PSd1c2VyJyAmJiBpc1F1ZXJ5KGNvbnRlbnQpKXByZXZpb3VzUXVlc3Rpb249Y29udGVudDsKICAgIC8vIERvIG5vdCBmZWVkIHByZXZpb3VzIHF1ZXN0aW9uLW9ubHkgcmVwbGllcyBiYWNrIHRvIHRoZSBtb2RlbCBhcyBnb29kIGV4YW1wbGVzLgogICAgaWYocm93LnJvbGU9PT0nYXNzaXN0YW50JyAmJiBwcmV2aW91c1F1ZXN0aW9uICYmIGlzRWNo' > "$tmp/local-chat.mjs.b64"
+          printf '%s' 'byhjb250ZW50LCBwcmV2aW91c1F1ZXN0aW9uKSljb250aW51ZTsKICAgIGNvbnRleHQucHVzaCh7cm9sZTpyb3cucm9sZSxjb250ZW50fSk7CiAgfQogIHJldHVybiBjb250ZXh0LnNsaWNlKC00KTsKfQpleHBvcnQgZnVuY3Rpb24gY3JlYXRlTG9jYWxDaGF0KGZldGNoSW1wbCA9IGZldGNoKSB7CiAgbGV0IGJ1c3kgPSBmYWxzZTsKICBhc3luYyBmdW5jdGlvbiBhdmFpbGFibGUoKSB7CiAgICB0cnkgewogICAgICBjb25zdCByZXN1bHQgPSBhd2FpdCBmZXRjaEltcGwob3JpZ2luICsgJy9oZWFsdGgnLCB7cmVkaXJlY3Q6J2Vycm9yJywgc2lnbmFsOkFib3J0U2lnbmFsLnRpbWVvdXQoMTUwMCl9KTsKICAgICAgcmV0dXJuIHJlc3VsdC5vazsKICAgIH0gY2F0Y2ggeyByZXR1cm4gZmFsc2U7IH0KICB9CiAgYXN5bmMgZnVuY3Rpb24gZ2VuZXJhdGUobWVzc2FnZXMpIHsKICAgIGlmIChidXN5KSB0aHJvdyBuZXcgQXBpRXJyb3IoNDI5LCAnRGllIGxva2FsZSBLSSBiZWFudHdvcnRldCBnZXJhZGUgZWluZSBhbmRlcmUgRnJhZ2UuIFZlcnN1Y2ggZXMgZ2xlaWNoIG5vY2ggZWlubWFsLicpOwogICAgYnVzeSA9IHRydWU7CiAgICB0cnkgewogICAgICAvLyBDYXAgdGhlIGNvbnRleHQgYXMgd2VsbCBhcyBvdXRwdXQgbGVuZ3RoOyBhIDUwLXNlY29uZCBtb2JpbGUgZGVhZGxpbmUKICAgICAgLy8gbXVzdCBub3QgYmUgZWF0ZW4gdXAgYnkgcHJvY2Vzc2luZyBhIGxvbmcgdW5ib3VuZGVkIHRyYW5zY3JpcHQuCiAgICAgIGNvbnN0IGN1cnJlbnQgPSBtZXNzYWdlcy5hdCgtMSkuY29udGVudC5zbGljZSgwLDE4MDApLnRyaW0oKTsKICAgICAgY29uc3QgY29udGV4dCA9IHVzYWJsZUNvbnRleHQobWVzc2FnZXMuc2xpY2UoMCwtMSkpOwogICAgICBjb25zdCByZWZlcmVuY2UgPSBmb2xsb3d1cC50ZXN0KG5vcm1hbGl6ZShjdXJyZW50KSkKICAgICAgICA/IFsuLi5jb250ZXh0XS5yZXZlcnNlKCkuZmluZChyb3c9PnJvdy5yb2xlPT09J3VzZXInJiZpc1F1ZXJ5KHJvdy5jb250ZW50KSk/LmNvbnRlbnQKICAgICAgICA6IHVuZGVmaW5lZDsKICAgICAgY29uc3QgcXVlc3Rpb24gPSByZWZlcmVuY2UgfHwgY3VycmVudDsKICAgICAgLy8gQSB0aW55IG1vZGVsIGNhbiBtaXJyb3IgIkFudHdvcnRlIiByYXRoZXIgdGhhbiByZXNvbHZpbmcgdGhlIHJlZmVyZW5jZS4KICAgICAgLy8gUmVwbGF5IHRoZSBhY3R1YWwgdW5yZXNvbHZlZCBxdWVzdGlvbiBmb3IgdGhlc2UgZXhwbGljaXQgcmVwbHkgcHJvbXB0cy4KICAgICAgY29uc3QgY29udm89cmVmZXJlbmNlID8gY29udGV4dC5zbGljZSgwLGNvbnRleHQuZmluZExhc3RJbmRleChyb3c9PnJvdy5yb2xlPT09J3VzZXInJiZyb3cuY29udGVudD09PXJlZmVyZW5jZSkpIDogY29udGV4dDsKICAgICAgY29uc3Qgc2FmZSA9IFsuLi5jb252byx7cm9sZTondXNlcicsY29udGVudDpxdWVzdGlvbn1dOwogICAgICAvLyBSZXRyeSBvbmx5IG9uY2UsIHdpdGhpbiB0aGUgb3JpZ2luYWwgdGltZSBsaW1pdCBhbmQgd2hpbGUgaG9sZGluZyB0aGUgc2FtZQogICAgICAvLyByZXF1ZXN0IGxvY2suIEEgcmV0cnkgb3IgYSBmYWlsZWQgYW5zd2VyIG11c3QgbmV2ZXIgY2FsbCBhbm90aGVyIHByb3ZpZGVyLgogICAgICBjb25zdCBkZWFkbGluZT1BYm9ydFNpZ25hbC50aW1lb3V0KDQwXzAwMCk7CiAgICAgIGFzeW5jIGZ1bmN0aW9uIGNvbXBsZXRlKGhpc3RvcnkscHJvbXB0LHJldHJ5PWZhbHNlKXsKICAgICAgICBjb25zdCByZXN1bHQgPSBhd2FpdCBmZXRjaEltcGwob3JpZ2luICsgJy92MS9jaGF0L2NvbXBsZXRpb25zJywgewogICAgICAgICAgbWV0aG9kOidQT1NUJywgcmVkaXJlY3Q6J2Vycm9yJywgc2lnbmFsOmRlYWRsaW5lLAogICAgICAgICAgaGVhZGVyczp7J0NvbnRlbnQtVHlwZSc6J2FwcGxpY2F0aW9uL2pzb24nfSwKICAgICAgICAgIGJvZHk6IEpTT04uc3RyaW5naWZ5KHsKICAgICAgICAgICAgbW9kZWwsbWVzc2FnZXM6W3tyb2xlOidzeXN0ZW0nLGNvbnRlbnQ6cHJvbXB0fSwuLi5oaXN0b3J5XSwKICAgICAgICAgICAgdGVtcGVyYXR1cmU6cmV0cnk/MC4yNTowLG1heF90b2tlbnM6MTEyLHN0cmVhbTpmYWxzZSxjaGF0X3RlbXBsYXRlX2t3YXJnczp7ZW5hYmxlX3RoaW5raW5nOmZhbHNlfQogICAgICAgICAgfSksCiAgICAgICAgfSk7CiAgICAgICAgaWYgKCFyZXN1bHQub2spIHRocm93IG5ldyBFcnJvcignaW5mZXJlbmNlIGZhaWxlZCcpOwogICAgICAgIGNvbnN0IGRhdGEgPSBhd2FpdCByZXN1bHQuanNvbigpOwog' >> "$tmp/local-chat.mjs.b64"
+          printf '%s' 'ICAgICAgIGNvbnN0IHJhdyA9IGRhdGE/LmNob2ljZXM/LlswXT8ubWVzc2FnZT8uY29udGVudDsKICAgICAgICBpZiAodHlwZW9mIHJhdyAhPT0gJ3N0cmluZycgfHwgcmF3Lmxlbmd0aCA+IDE1MDAwIHx8IGRhdGEuY2hvaWNlc1swXS5tZXNzYWdlLnRvb2xfY2FsbHM/Lmxlbmd0aCkgdGhyb3cgbmV3IEVycm9yKCdpbnZhbGlkIHJlc3BvbnNlJyk7CiAgICAgICAgY29uc3QgYW5zd2VyPXJhdy5yZXBsYWNlKC88dGhpbms+W1xzXFNdKj88XC90aGluaz4vZ2ksJycpLnRyaW0oKTsKICAgICAgICBpZiAoIWFuc3dlciB8fCAvPFwvP3RoaW5rPi9pLnRlc3QoYW5zd2VyKSkgdGhyb3cgbmV3IEVycm9yKCdpbnZhbGlkIHJlc3BvbnNlJyk7CiAgICAgICAgcmV0dXJuIGFuc3dlcjsKICAgICAgfQogICAgICBjb25zdCBhbnN3ZXI9YXdhaXQgY29tcGxldGUoc2FmZSxpbnN0cnVjdGlvbnMpOwogICAgICBpZighaXNFY2hvKGFuc3dlcixxdWVzdGlvbikpcmV0dXJuIGFuc3dlcjsKICAgICAgLy8gU3RyaXAgbWF0Y2hpbmcgb2xkIGFzc2lzdGFudCByZXBsaWVzIHNvIHRoZSByZXRyeSBoYXMgbm8gZWNobyB0byBlbXVsYXRlLgogICAgICAvLyBLZWVwIG90aGVyIGhpc3RvcnkgZm9yIGxlZ2l0aW1hdGUgcmVmZXJlbmNlcyBzdWNoIGFzICJXYXMgaGVpw590IGRhcz8iLgogICAgICBjb25zdCByZXRyaWVkPWF3YWl0IGNvbXBsZXRlKHNhZmUscmV0cnlJbnN0cnVjdGlvbnMsdHJ1ZSk7CiAgICAgIHJldHVybiBpc0VjaG8ocmV0cmllZCxxdWVzdGlvbik/bm9SZWxpYWJsZUFuc3dlcjpyZXRyaWVkOwogICAgfSBjYXRjaCB7CiAgICAgIHRocm93IG5ldyBBcGlFcnJvcig1MDMsICdEaWUgbG9rYWxlIEtJIGlzdCBnZXJhZGUgbmljaHQgYmVyZWl0LiBEZWluZSBOYWNocmljaHQgYmxlaWJ0IGdlc3BlaWNoZXJ0LicpOwogICAgfSBmaW5hbGx5IHsgYnVzeSA9IGZhbHNlOyB9CiAgfQogIHJldHVybiB7YXZhaWxhYmxlLGdlbmVyYXRlfTsKfQo=' >> "$tmp/local-chat.mjs.b64"
+          base64 -d "$tmp/local-chat.mjs.b64" > "$tmp/local-chat.mjs"
+          printf '%s  %s\n' 'c144f8009e81d3de6f65045613706437b1f9349e7c1447fc953c41f9f8f3ac6e' "$tmp/local-chat.mjs" | sha256sum --status -c || die ECHO_PAYLOAD_HASH_MISMATCH
+          install -m 644 -o root -g root "$tmp/local-chat.mjs" "$root/relay-v2/local-chat.mjs"
+          printf '%s' 'LyogU2VwYXJhdGUgcHJpdmF0ZSB0cmFuc3BvcnQgZm9yIGNoYXQ7IG5vIGJvb2tpbmcgb3Igd3JpdGUgcm91dGVzIGV4aXN0IGhlcmUuICovCmltcG9ydCB7IGNyZWF0ZVNlcnZlciB9IGZyb20gJ25vZGU6aHR0cCc7CmltcG9ydCB7IGlzSVB2NCB9IGZyb20gJ25vZGU6bmV0JzsKaW1wb3J0IHsgY3JlYXRlTG9jYWxDaGF0IH0gZnJvbSAnLi9sb2NhbC1jaGF0Lm1qcyc7Cgpjb25zdCBvcmlnaW49J2h0dHA6Ly8xMjcuMC4wLjE6ODc4Nyc7CmV4cG9ydCBmdW5jdGlvbiBjcmVhdGVSZWxheSh7bW9kZSxtb2RlbEhvc3QsZmV0Y2hJbXBsPWZldGNofT17fSl7CiAgaWYgKCFbJ2NoYXQnLCdoZWFsdGgnXS5pbmNsdWRlcyhtb2RlKSkgdGhyb3cgRXJyb3IoJ0ludmFsaWQgcmVsYXkgbW9kZScpOwogIGlmICghaXNJUHY0KG1vZGVsSG9zdCl8fCEoL14oPzoxMFwufDE3MlwuKD86MVs2LTldfDJcZHwzWzAxXSlcLnwxOTJcLjE2OFwuKS8udGVzdChtb2RlbEhvc3QpKSkgdGhyb3cgRXJyb3IoJ1ByaXZhdGUgbW9kZWwgSVAgcmVxdWlyZWQnKTsKICBjb25zdCBtb2RlbE9yaWdpbj0naHR0cDovLycrbW9kZWxIb3N0Kyc6ODA4MCc7CiAgY29uc3QgY2hhdD1jcmVhdGVMb2NhbENoYXQoKHVybCxvcHRpb25zKT0+ewogICAgY29uc3QgdT1uZXcgVVJMKHVybCk7CiAgICBpZih1Lm9yaWdpbiE9PSdodHRwOi8vYWdlbnR6ZW50cmFsZS1haTo4MDgwJ3x8IVsnL2hlYWx0aCcsJy92MS9jaGF0L2NvbXBsZXRpb25zJ10uaW5jbHVkZXModS5wYXRobmFtZSkpdGhyb3cgRXJyb3IoJ1VuZXhwZWN0ZWQgYmFja2VuZCcpOwogICAgcmV0dXJuIGZldGNoSW1wbChtb2RlbE9yaWdpbit1LnBhdGhuYW1lLHsuLi5vcHRpb25zLHJlZGlyZWN0OidlcnJvcid9KTsKICB9KTsKICBjb25zdCByZXBseT0ocmVzLGNvZGUsZGF0YSk9PnsKICAgIHJlcy53cml0ZUhlYWQoY29kZSx7J0NvbnRlbnQtVHlwZSc6J2FwcGxpY2F0aW9uL2pzb247IGNoYXJzZXQ9dXRmLTgnLCdDYWNoZS1Db250cm9sJzonbm8tc3RvcmUnLCdYLUNvbnRlbnQtVHlwZS1PcHRpb25zJzonbm9zbmlmZid9KTsKICAgIHJlcy5lbmQoSlNPTi5zdHJpbmdpZnkoZGF0YSkpOwogIH07CiAgcmV0dXJuIGFzeW5jKHJlcSxyZXMpPT57CiAgICBjb25zdCBtZXRob2Q9bW9kZT09PSdjaGF0Jz8nUE9TVCc6J0dFVCcscm91dGU9bW9kZT09PSdjaGF0Jz8nL2NoYXQnOicvaGVhbHRoJzsKICAgIGlmKHJlcS5tZXRob2QhPT1tZXRob2R8fCFbJy8nLHJvdXRlXS5pbmNsdWRlcyhyZXEudXJsKSlyZXR1cm4gcmVwbHkocmVzLDQwNCx7ZXJyb3I6J1VuYmVrYW5udGVyIEVuZHB1bmt0Lid9KTsKICAgIGNvbnN0IGF1dGg9cmVxLmhlYWRlcnMuYXV0aG9yaXphdGlvbjsKICAgIGlmKHR5cGVvZiBhdXRoIT09J3N0cmluZyd8fGF1dGgubGVuZ3RoPjUxMnx8IS9eQmVhcmVyIFtceDIxLVx4N2VdezI0LDUwNX0kL2kudGVzdChhdXRoKSl7CiAgICAgIHJldHVybiByZXBseShyZXMsNDAxLHtlcnJvcjonTmljaHQgYXV0b3Jpc2llcnQuJ30pOwogICAgfQogICAgdHJ5ewogICAgICAvLyBUaGUgZXhpc3RpbmcgcHJpdmF0ZSBzZXJ2ZXIga2VlcHMgb3duZXJzaGlwIG9mIGF1dGhlbnRpY2F0aW9uLiBJdHMKICAgICAgLy8gYmVhcmVyIHRva2VuIGlzIGZvcndhcmRlZCBvbmx5IHRvIHRoZSBzYW1lIGxvb3BiYWNrIGdhdGV3YXkuCiAgICAgIGNvbnN0IGNoZWNrPWF3YWl0IGZldGNoSW1wbChvcmlnaW4rJy9oZWFsdGgnLHsKICAgICAgICBtZXRob2Q6J0dFVCcscmVkaXJlY3Q6J2Vycm9yJyxoZWFkZXJzOntBdXRob3JpemF0aW9uOmF1dGh9LAogICAgICAgIHNpZ25hbDpBYm9ydFNpZ25hbC50aW1lb3V0KDQ1MDApCiAgICAgIH0pOwogICAgICBpZihjaGVjay5zdGF0dXM9PT00MDF8fGNoZWNrLnN0YXR1cz09PTQwMylyZXR1cm4gcmVwbHkocmVzLGNoZWNrLnN0YXR1cyx7ZXJyb3I6J05pY2h0IGF1dG9yaXNpZXJ0Lid9KTsKICAgICAgaWYoY2hlY2suc3RhdHVzPT09NDI5KXJldHVybiByZXBseShyZXMsNDI5LHtlcnJvcjonWnUgdmllbGUgQW5mcmFnZW4uIFZlcnN1Y2ggZXMgc3DDpHRlciBlcm5ldXQuJ30pOwogICAgICBpZighY2hlY2sub2spcmV0dXJuIHJlcGx5KHJlcyw1MDMse2Vycm9yOidBZ2VudFplbnRyYWxlIGlzdCBrdXJ6IG5pY2h0IGVycmVpY2hiYXIuJ30pOwogICAgICBjb25zdCBoZWFsdGg9YXdhaXQgY2hlY2suanNvbigpOwogICAgICBpZihoZWFsdGg/Lm9ubGluZSE9PXRydWUpcmV0dXJuIHJlcGx5KHJlcyw1MDMse2Vycm9yOidBZ2Vu' > "$tmp/private-chat-relay.mjs.b64"
+          printf '%s' 'dFplbnRyYWxlIGlzdCBrdXJ6IG5pY2h0IGVycmVpY2hiYXIuJ30pOwogICAgICBpZihtb2RlPT09J2hlYWx0aCcpcmV0dXJuIHJlcGx5KHJlcywyMDAsey4uLmhlYWx0aCxhaUVuYWJsZWQ6YXdhaXQgY2hhdC5hdmFpbGFibGUoKSxhaVByb3ZpZGVyOidsb2NhbCd9KTsKICAgICAgY29uc3QgY2h1bmtzPVtdO2xldCBieXRlcz0wOwogICAgICBmb3IgYXdhaXQoY29uc3QgcGFydCBvZiByZXEpewogICAgICAgIGJ5dGVzKz1wYXJ0Lmxlbmd0aDsKICAgICAgICBpZihieXRlcz42MF8wMDApcmV0dXJuIHJlcGx5KHJlcyw0MTMse2Vycm9yOidOYWNocmljaHQgenUgZ3Jvw58uJ30pOwogICAgICAgIGNodW5rcy5wdXNoKHBhcnQpOwogICAgICB9CiAgICAgIGxldCBwYXJzZWQ7CiAgICAgIHRyeXtwYXJzZWQ9SlNPTi5wYXJzZShCdWZmZXIuY29uY2F0KGNodW5rcykudG9TdHJpbmcoJ3V0ZjgnKSk7fWNhdGNoe3JldHVybiByZXBseShyZXMsNDAwLHtlcnJvcjonVW5nw7xsdGlnZSBOYWNocmljaHQuJ30pO30KICAgICAgY29uc3QgbWVzc2FnZT1wYXJzZWQ/Lm1lc3NhZ2U7CiAgICAgIGlmKHR5cGVvZiBtZXNzYWdlIT09J3N0cmluZyd8fG1lc3NhZ2UudHJpbSgpPT09Jyd8fG1lc3NhZ2UubGVuZ3RoPjQwMDApcmV0dXJuIHJlcGx5KHJlcyw0MDAse2Vycm9yOidVbmfDvGx0aWdlIE5hY2hyaWNodC4nfSk7CiAgICAgIGNvbnN0IGhpc3Rvcnk9QXJyYXkuaXNBcnJheShwYXJzZWQuaGlzdG9yeSk/cGFyc2VkLmhpc3Rvcnkuc2xpY2UoLTgpLmZpbHRlcihtPT5bJ3VzZXInLCdhc3Npc3RhbnQnXS5pbmNsdWRlcyhtPy5yb2xlKSYmdHlwZW9mIG0uY29udGVudD09PSdzdHJpbmcnJiZtLmNvbnRlbnQubGVuZ3RoPDQwMDApOltdOwogICAgICBjb25zdCBhbnN3ZXI9YXdhaXQgY2hhdC5nZW5lcmF0ZShbLi4uaGlzdG9yeSx7cm9sZTondXNlcicsY29udGVudDptZXNzYWdlLnRyaW0oKX1dKTsKICAgICAgcmV0dXJuIHJlcGx5KHJlcywyMDAse2Fuc3dlcixwcm92aWRlcjonbG9jYWwnfSk7CiAgICB9Y2F0Y2goZXJyb3IpewogICAgICByZXR1cm4gcmVwbHkocmVzLGVycm9yPy5zdGF0dXM9PT00Mjk/NDI5OjUwMyx7ZXJyb3I6ZXJyb3I/LnN0YXR1cz09PTQyOT8nRGllIGxva2FsZSBLSSBiZWFudHdvcnRldCBnZXJhZGUgZWluZSBhbmRlcmUgRnJhZ2UuJzonRGVyIHByaXZhdGUgS0ktRGllbnN0IGlzdCBrdXJ6IG5pY2h0IGVycmVpY2hiYXIuIERlaW5lIE5hY2hyaWNodCBibGVpYnQgZ2VzcGVpY2hlcnQuJ30pOwogICAgfQogIH07Cn0KaWYgKHByb2Nlc3MuYXJndlsxXSAmJiBpbXBvcnQubWV0YS51cmwgPT09IG5ldyBVUkwoYGZpbGU6Ly8ke3Byb2Nlc3MuYXJndlsxXX1gKS5ocmVmKSB7CiAgY29uc3QgbW9kZWxIb3N0PXByb2Nlc3MuZW52LkFaX1JFTEFZX01PREVMX0hPU1Q7CiAgZm9yIChjb25zdCBbbW9kZSxwb3J0XSBvZiBbWydjaGF0JywxODc4N10sWydoZWFsdGgnLDE4Nzg4XV0pIHsKICAgIGNyZWF0ZVNlcnZlcih7cmVxdWVzdFRpbWVvdXQ6NDhfMDAwLGhlYWRlcnNUaW1lb3V0OjVfMDAwfSxjcmVhdGVSZWxheSh7bW9kZSxtb2RlbEhvc3R9KSkubGlzdGVuKHBvcnQsJzEyNy4wLjAuMScpOwogIH0KfQo=' >> "$tmp/private-chat-relay.mjs.b64"
+          base64 -d "$tmp/private-chat-relay.mjs.b64" > "$tmp/private-chat-relay.mjs"
+          printf '%s  %s\n' '659bf89539db83ece6ce66df59dcd3c62fc0c099f76696894919359ad23f4e18' "$tmp/private-chat-relay.mjs" | sha256sum --status -c || die ECHO_PAYLOAD_HASH_MISMATCH
+          install -m 644 -o root -g root "$tmp/private-chat-relay.mjs" "$root/relay-v2/private-chat-relay.mjs"
+          printf '%s' 'aW1wb3J0IHsgdGltaW5nU2FmZUVxdWFsLCByYW5kb21CeXRlcyB9IGZyb20gJ25vZGU6Y3J5cHRvJzsKCmV4cG9ydCBjbGFzcyBBcGlFcnJvciBleHRlbmRzIEVycm9yIHsKICBjb25zdHJ1Y3Rvcihjb2RlLCBtZXNzYWdlKSB7IHN1cGVyKG1lc3NhZ2UpOyB0aGlzLnN0YXR1cyA9IGNvZGU7IH0KfQpleHBvcnQgZnVuY3Rpb24gY29tcGFyZVRva2VuKGFjdHVhbCwgZXhwZWN0ZWQpIHsKICBpZiAoIWFjdHVhbCB8fCAhZXhwZWN0ZWQgfHwgdHlwZW9mIGFjdHVhbCAhPT0gJ3N0cmluZycpIHJldHVybiBmYWxzZTsKICBjb25zdCBhID0gQnVmZmVyLmZyb20oYWN0dWFsKTsgY29uc3QgYiA9IEJ1ZmZlci5mcm9tKGV4cGVjdGVkKTsKICByZXR1cm4gYS5sZW5ndGggPT09IGIubGVuZ3RoICYmIHRpbWluZ1NhZmVFcXVhbChhLCBiKTsKfQpleHBvcnQgZnVuY3Rpb24gcmVxdWlyZU5hbWUodmFsdWUsIGRlc2NyaXB0aW9uPSdOYW1lJykgewogIGlmICh0eXBlb2YgdmFsdWUgIT09ICdzdHJpbmcnIHx8ICEvXlthLXpcZF1bYS16XGQuXy1dezAsOTl9JC9pLnRlc3QodmFsdWUpIHx8IHZhbHVlID09PSAnLicgfHwgdmFsdWUgPT09ICcuLicpIHsKICAgIHRocm93IG5ldyBBcGlFcnJvcig0MDAsIGBVbmfDvGx0aWdlciAke2Rlc2NyaXB0aW9ufS5gKTsKICB9CiAgcmV0dXJuIHZhbHVlOwp9CmV4cG9ydCBmdW5jdGlvbiByZXF1aXJlUGF0aCh2YWx1ZSkgewogIGlmICh0eXBlb2YgdmFsdWUgIT09ICdzdHJpbmcnIHx8IHZhbHVlLmxlbmd0aCA+IDMwMCB8fCAhdmFsdWUgfHwgdmFsdWUuc3RhcnRzV2l0aCgnLycpIHx8IHZhbHVlLmluY2x1ZGVzKCdcXCcpIHx8IC9bXHgwMC1ceDFGXHg3Rl0vLnRlc3QodmFsdWUpKSB0aHJvdyBuZXcgQXBpRXJyb3IoNDAwLCAnVW5nw7xsdGlnZXIgRGF0ZWlwZmFkLicpOwogIGNvbnN0IHBhcnRzID0gdmFsdWUuc3BsaXQoJy8nKTsKICBpZiAocGFydHMuc29tZShwID0+ICFwIHx8IHAgPT09ICcuJyB8fCBwID09PSAnLi4nKSB8fCBwYXJ0cy5zb21lKHAgPT4gIS9eW2EtelxkIC5fQCgpK1wtXSskL2kudGVzdChwKSkpIHRocm93IG5ldyBBcGlFcnJvcig0MDAsICdVbmfDvGx0aWdlciBEYXRlaXBmYWQuJyk7CiAgcmV0dXJuIHZhbHVlOwp9CmV4cG9ydCBmdW5jdGlvbiBlbmZvcmNlV3JpdGFibGVGaWxlKHBhdGgpIHsKICBjb25zdCBmaWxlbmFtZSA9IHBhdGguc3BsaXQoJy8nKS5hdCgtMSkudG9Mb3dlckNhc2UoKTsKICBpZiAocGF0aC50b0xvd2VyQ2FzZSgpLnN0YXJ0c1dpdGgoJy5naXRodWIvd29ya2Zsb3dzLycpIHx8IC8oXnxcLykoXC5lbnYoJHxcLil8XC5naXRcL3xpZF9yc2F8Y3JlZGVudGlhbHNcLnxzZWNyZXRzXC58Z29vZ2xlLXNlcnZpY2VzXC5qc29uKS9pLnRlc3QocGF0aCkgfHwgL1wuKHBuZ3xqcGd8anBlZ3xnaWZ8d2VicHxwZGZ8emlwfGFwa3xrZXlzdG9yZXxqa3MpJC9pLnRlc3QoZmlsZW5hbWUpKSB7CiAgICB0aHJvdyBuZXcgQXBpRXJyb3IoNDAzLCAnRGllc2UgRGF0ZWkgZGFyZiDDvGJlciBkZW4gQWdlbnRlbiBuaWNodCB2ZXLDpG5kZXJ0IHdlcmRlbi4nKTsKICB9CiAgcmV0dXJuIHBhdGg7Cn0KZXhwb3J0IGZ1bmN0aW9uIHJlcXVpcmVUZXh0KHZhbHVlLCBsYWJlbCwgbWF4PTE1MDApIHsKICBpZiAodHlwZW9mIHZhbHVlICE9PSAnc3RyaW5nJyB8fCAhdmFsdWUudHJpbSgpIHx8IHZhbHVlLmxlbmd0aCA+IG1heCkgdGhyb3cgbmV3IEFwaUVycm9yKDQwMCwgYFVuZ8O8bHRpZzogJHtsYWJlbH0gKG1heC4gJHttYXh9IFplaWNoZW4pLmApOwogIHJldHVybiB2YWx1ZS50cmltKCk7Cn0KZXhwb3J0IGZ1bmN0aW9uIGlzQWxsb3dlZE93bmVyKG93bmVyLCBjc3YpIHsKICBpZiAoIWNzdikgcmV0dXJuIHRydWU7CiAgY29uc3QgYWxsb3dlZCA9IGNzdi5zcGxpdCgnLCcpLm1hcChzID0+IHMudHJpbSgpLnRvTG93ZXJDYXNlKCkpLmZpbHRlcihCb29sZWFuKTsKICByZXR1cm4gYWxsb3dlZC5pbmNsdWRlcyhvd25lci50b0xvd2VyQ2FzZSgpKTsKfQpleHBvcnQgZnVuY3Rpb24gYXBpUGF0aChzZWdtZW50cykgeyByZXR1cm4gJy8nICsgc2VnbWVudHMubWFwKHggPT4gZW5jb2RlVVJJQ29tcG9uZW50KHgpKS5qb2luKCcvJyk7IH0KZXhwb3J0IGZ1bmN0aW9uIHJlc3BvbnNlVGV4dChwYXlsb2FkKSB7CiAgaWYgKCFwYXlsb2FkIHx8ICFBcnJheS5pc0FycmF5KHBheWxvYWQub3V0cHV0KSkgdGhyb3cgbmV3IEFwaUVycm9yKDUwMiwgJ0tJLUFudHdvcnQgZW50aMOkbHQga2VpbmVuIFRleHQuJyk7CiAgY29uc3QgdGV4' > "$tmp/lib.mjs.b64"
+          printf '%s' 'dCA9IHBheWxvYWQub3V0cHV0LmZsYXRNYXAobyA9PiBBcnJheS5pc0FycmF5KG8uY29udGVudCkgPyBvLmNvbnRlbnQgOiBbXSkKICAgIC5maWx0ZXIoYyA9PiBjLnR5cGUgPT09ICdvdXRwdXRfdGV4dCcgJiYgdHlwZW9mIGMudGV4dCA9PT0gJ3N0cmluZycpCiAgICAubWFwKGMgPT4gYy50ZXh0KS5qb2luKCdcbicpLnRyaW0oKTsKICBpZiAoIXRleHQpIHRocm93IG5ldyBBcGlFcnJvcig1MDIsICdLSSBoYXQga2VpbmVuIFRleHQgenVyw7xja2dlZ2ViZW4uJyk7CiAgcmV0dXJuIHRleHQ7Cn0KZXhwb3J0IGZ1bmN0aW9uIHZlcmlmeVByb3Bvc2FsT2JqZWN0KHZhbHVlLCBvcmlnaW5hbCkgewogIGlmICghdmFsdWUgfHwgdHlwZW9mIHZhbHVlICE9PSAnb2JqZWN0JykgdGhyb3cgbmV3IEFwaUVycm9yKDUwMiwgJ1VuZ8O8bHRpZ2VyIEtJLcOEbmRlcnVuZ3N2b3JzY2hsYWcuJyk7CiAgY29uc3QgdGl0bGUgPSByZXF1aXJlVGV4dCh2YWx1ZS50aXRsZSwgJ1RpdGVsJywgMTIwKTsKICBjb25zdCBzdW1tYXJ5ID0gcmVxdWlyZVRleHQodmFsdWUuc3VtbWFyeSwgJ1p1c2FtbWVuZmFzc3VuZycsIDEwMDApOwogIGlmICh0eXBlb2YgdmFsdWUuY29udGVudCAhPT0gJ3N0cmluZycgfHwgIXZhbHVlLmNvbnRlbnQudHJpbSgpIHx8IHZhbHVlLmNvbnRlbnQubGVuZ3RoID4gMzAwMDApIHRocm93IG5ldyBBcGlFcnJvcig1MDIsICdVbmfDvGx0aWdlciBEYXRlaWluaGFsdCBpbiBLSS1BbnR3b3J0LicpOwogIGNvbnN0IGNvbnRlbnQgPSB2YWx1ZS5jb250ZW50OwogIGlmIChjb250ZW50ID09PSBvcmlnaW5hbCkgdGhyb3cgbmV3IEFwaUVycm9yKDQyMiwgJ0tJIGhhdCBrZWluZW4gdmVyw6RuZGVydGVuIERhdGVpaW5oYWx0IHZvcmdlc2NobGFnZW4uJyk7CiAgcmV0dXJuIHsgdGl0bGUsIHN1bW1hcnksIGNvbnRlbnQgfTsKfQpleHBvcnQgZnVuY3Rpb24gZ2VuZXJhdGVCcmFuY2goKSB7IHJldHVybiBgYWdlbnR6ZW50cmFsZS8ke25ldyBEYXRlKCkudG9JU09TdHJpbmcoKS5yZXBsYWNlKC9bOi5dL2csICctJyl9LSR7cmFuZG9tQnl0ZXMoNCkudG9TdHJpbmcoJ2hleCcpfWA7IH0K' >> "$tmp/lib.mjs.b64"
+          base64 -d "$tmp/lib.mjs.b64" > "$tmp/lib.mjs"
+          printf '%s  %s\n' '04a3470867708bee08e4c00979aa3ffa337decf19c986e108f91536a786d7d04' "$tmp/lib.mjs" | sha256sum --status -c || die ECHO_PAYLOAD_HASH_MISMATCH
+          install -m 644 -o root -g root "$tmp/lib.mjs" "$root/relay-v2/lib.mjs"
+          docker run -d --name "$candidate" --restart unless-stopped --network host --read-only \
+           --tmpfs /tmp:rw,noexec,nosuid,size=32m --user 10001:10001 --security-opt no-new-privileges \
+           --cap-drop ALL --memory 192m --memory-swap 192m --pids-limit 32 --cpus .15 \
+           --mount "type=bind,src=$root/relay-v2,dst=/relay,readonly" -e AZ_RELAY_MODEL_HOST="$model_ip" \
+           --entrypoint node "$prod_image" --input-type=module -e \
+           'import {createServer} from "node:http"; import {createRelay} from "file:///relay/private-chat-relay.mjs";
+            createServer({requestTimeout:48000,headersTimeout:5000},createRelay({mode:"chat",modelHost:process.env.AZ_RELAY_MODEL_HOST})).listen(18789,"127.0.0.1");' >/dev/null || die ECHO_CANDIDATE_START_FAILED
+          for i in {1..10}; do
+           status="$(curl --noproxy '*' -s --max-time 2 -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18789/chat || true)"
+           [[ "$status" == 401 ]] && break
+           sleep 1
+          done
+          [[ "$status" == 401 ]] || die ECHO_LOOPBACK_AUTH_REQUIRED
+          common=(--noproxy '*' --silent --show-error --max-time 46)
+          call() {
+           printf '%s' "$2" | curl "${common[@]}" --fail --config "$tmp/curl.conf" -H 'Content-Type: application/json' --data-binary @- "$1"
+          }
+          moon() {
+           jq -e '.provider == "local" and (.answer | test("3[. ,]?47[0-9]";"i")) and (.answer | test("km|kilometer";"i"))' >/dev/null
+          }
+          fresh='{"message":"Gut wie groß ist der Mond","history":[]}'
+          follow='{"message":"Das frag ich dich 😂","history":[{"role":"user","content":"Gut wie groß ist der Mond"},{"role":"assistant","content":"Gut, wie groß ist der Mond? 😊"}]}'
+          third='{"message":"Antworte","history":[{"role":"user","content":"Gut wie groß ist der Mond"},{"role":"assistant","content":"Gut, wie groß ist der Mond? 😊"},{"role":"user","content":"Das frag ich dich 😂"},{"role":"assistant","content":"Gut, wie groß ist der Mond? 😂"}]}'
+          call http://127.0.0.1:18789/chat "$fresh" | moon || die ECHO_FRESH_QUESTION_FAILED
+          call http://127.0.0.1:18789/chat "$follow" | moon || die ECHO_CONTEXT_FOLLOWUP_FAILED
+          call http://127.0.0.1:18789/chat "$third" | moon || die ECHO_CONTEXT_THIRD_FAILED
+          call http://127.0.0.1:18789/chat '{"message":"Wie viel ist 2 plus 3? Nenne die Zahl.","history":[]}' | jq -e '.provider == "local" and (.answer | test("(^|[^0-9])5([^0-9]|$)"))' >/dev/null || die ECHO_ARITHMETIC_REGRESSION
+          # Switch only the authorized chat route, after exercising all candidate cases.
+          changed=yes
+          timeout 15 tailscale serve --bg --https=443 --set-path=/chat http://127.0.0.1:18789 >"$tmp/switch.log" 2>&1 || die ECHO_SWITCH_FAILED
+          tailscale serve status --json | jq -S . >"$tmp/after.sorted"
+          jq -S --arg key "$fqdn:443" '.Web[$key].Handlers["/chat"].Proxy="http://127.0.0.1:18789"' "$tmp/before.json" | cmp -s - "$tmp/after.sorted" || die ECHO_UNRELATED_ROUTE_CHANGE
+          common+=(--resolve "$fqdn:443:$self")
+          [[ "$(curl "${common[@]}" -o /dev/null -w '%{http_code}' -X POST "https://$fqdn/chat")" == 401 ]] || die ECHO_TLS_AUTH_REQUIRED
+          call "https://$fqdn/chat" "$third" | moon || die ECHO_TLS_CONTEXT_REGRESSION
+          [[ "$(docker inspect -f '{{.State.StartedAt}}' "$prod")" == "$prod_started" ]] || die ECHO_PRODUCTION_GATEWAY_RESTARTED
+          [[ "$(docker inspect -f '{{.State.StartedAt}}' "$model")" == "$model_started" ]] || die ECHO_EXISTING_MODEL_RESTARTED
+          [[ "$(docker inspect -f '{{.State.StartedAt}}' "$old")" == "$old_started" ]] || die ECHO_ORIGINAL_RELAY_RESTARTED
+          [[ "$(systemctl is-active westbahn-booking.timer || true)" == "$booking_state" ]] || die ECHO_BOOKING_STATE_CHANGED
+          passed=yes
+          echo ECHO_THREE_TURN_PRIVATE_HTTPS_CHAT_VERIFIED
+          CHECK_END
+          REMOTE
+          then
+            printf '%s\n' REMOTE_CHECK_FAILED > "$tmp/report"
+          fi
+          cat >"$tmp/pub.pem" <<'PUB'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAqPvOU6bfr4gMezOb5FDQ
+          6dNszuIEClDC8Y3yBWPRqxo6xqP8c6VkuQbjy8UiYpdpX6PPAQvrddqs/5V4qYT0
+          fid6u4PjuObSKAOBQ6/SKp67Ksh8wVvkpnpmNVydpsKZPIApAZ0nq5bGrscCFJL6
+          vfURHylKz0TnXSo1KpRa0bNoT//v7CEsoNjo3UwFTe/rFDmbosZ9cLaharYkyH3c
+          C38Ce5xn+kxE6uMnfv6TrvmpygldiYZVWak2+wve+RUm2rayq1zQ6oU1ocfGiPqm
+          /mxMc7NCn+Tcltrnk3gMOV+nC8CLsIBZk+htgSaHjC7fDPFbci3qKvZm5z1J6CdN
+          Hxbu0JdclAU65w/h9L06aR8WLLwVvuveDKVd7/e2ZSihIDAK7Eqvx9ZpnHGe3VNC
+          Sy/1KaX1Vw/bbmrpxrhBnazyuhff+OzgBVYyHzIlhXE+qktngt0/QFhfY6iK4lRj
+          B7/9UknyEem6V7wsjawqtkkJ9dqUQKZnvjBLaJorzXdDAgMBAAE=
+          -----END PUBLIC KEY-----
+          PUB
+          openssl rand -hex 32 > "$tmp/password"
+          openssl pkeyutl -encrypt -pubin -inkey "$tmp/pub.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$tmp/password" -out "$tmp/envelope"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass file:"$tmp/password" -in "$tmp/report" -out "$tmp/encrypted"
+          echo "AUDIT_REPORT_KEY $(base64 -w0 "$tmp/envelope")"
+          echo "AUDIT_REPORT_BODY $(base64 -w0 "$tmp/encrypted")"
+          echo "Read-only monitoring run complete."

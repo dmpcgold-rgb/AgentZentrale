@@ -66,3 +66,51 @@ test('local model requests are serialized and model tool requests are rejected',
   const bogus=createLocalChat(async()=>Response.json({choices:[{message:{content:'Dies nicht ausführen',tool_calls:[{name:'sendEmail'}]}}]}));
   await assert.rejects(bogus.generate(history),/gerade nicht bereit/);
 });
+test('question echoes including old Android history are retried once without carrying an assistant echo forward',async()=>{
+  const question='Gut wie groß ist der Mond';
+  const echo='Gut, wie groß ist der Mond? 😊';
+  const correction='Der Mond hat einen Durchmesser von rund 3.475 Kilometern.';
+  const history=[];
+  let attempt;
+  const bodies=[];
+  const chat=createLocalChat(async(endpoint,options)=>{
+    assert.match(endpoint,/^http:\/\/agentzentrale-ai:8080\//);
+    bodies.push({request:JSON.parse(options.body), signal:options.signal});
+    return Response.json({choices:[{message:{content:attempt++%2===0?echo:correction}}]});
+  });
+  for (const [message,historicalEcho] of [[question,echo],['Das frag ich dich 😂','Gut, wie groß ist der Mond? 😂'],['Antworte',echo]]) {
+    attempt=0;
+    const start=bodies.length;
+    assert.equal(await chat.generate([...history,{role:'user',content:message}]),correction);
+    assert.equal(bodies.length,start+2);
+    const [first,retry]=bodies.slice(start);
+    assert.equal(first.signal,retry.signal);
+    assert.equal(retry.request.messages.at(-1).content,question);
+    assert.ok(!JSON.stringify(retry.request.messages).includes('😊'));
+    assert.ok(!first.request.messages.some(x=>x.role==='assistant'));
+    assert.ok(!retry.request.messages.some(x=>x.role==='assistant'));
+    history.push({role:'user',content:message},{role:'assistant',content:historicalEcho});
+  }
+});
+test('a persistent echo becomes a clear limitation, not a third call or repeated question',async()=>{
+  let calls=0;
+  const chat=createLocalChat(async()=>{
+    calls++;
+    return Response.json({choices:[{message:{content:'Deine Frage lautet: Wie alt ist der Mond?'}}]});
+  });
+  assert.equal(await chat.generate([{role:'user',content:'Wie alt ist der Mond?'}]),'Darauf habe ich gerade keine verlässliche Antwort.');
+  assert.equal(calls,2);
+});
+test('a legitimate short answer is not mistaken for an echo',async()=>{
+  let calls=0;
+  const chat=createLocalChat(async()=>{
+    calls++;
+    return Response.json({choices:[{message:{content:'Grün.'}}]});
+  });
+  const result=await chat.generate([
+    {role:'user',content:'Meine Lieblingsfarbe ist Grün.'},{role:'assistant',content:'Verstanden.'},
+    {role:'user',content:'Welche Farbe habe ich genannt?'}
+  ]);
+  assert.equal(result,'Grün.');
+  assert.equal(calls,1);
+});
