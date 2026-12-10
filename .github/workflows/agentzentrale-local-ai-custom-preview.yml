@@ -79,8 +79,22 @@ jobs:
           idle || { echo PREVIEW_LIVE_JOB_ACTIVE; exit 0; }
           docker network create --internal "$net" >/dev/null
           docker run -d --name "$model" --network "$net" --network-alias agentzentrale-ai --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m --user 10001:10001 --security-opt no-new-privileges --cap-drop ALL --memory 1400m --memory-swap 1400m --pids-limit 64 --cpus .60 --mount "type=bind,src=$modelpath,dst=/model.gguf,readonly" "$image" --model /model.gguf --alias qwen3-0.6b --host 0.0.0.0 --port 8080 --threads 1 --threads-batch 1 --parallel 1 --ctx-size 2048 --n-predict 112 --jinja >"$tmp/model.id"
+          # Bring the exact code-only mounted dependencies into the private
+          # preview. Do not mount production paths, data, or credentials.
+          dep_args=()
+          install -d -m 755 "$tmp/code/deps"
+          for path in automation-history.mjs automation-router.mjs gmail-connection-status.mjs oracle-control.mjs oracle-report.mjs oracle-status.mjs browser/ticket_detail_view.py browser/worker.py; do
+            name="${path//\//_}"
+            if docker cp "$prod:/app/server/$path" "$tmp/code/deps/$name" >/dev/null 2>&1; then
+              chmod 644 "$tmp/code/deps/$name"
+              dep_args+=(--mount "type=bind,src=$tmp/code/deps/$name,dst=/app/server/$path,readonly")
+            else
+              echo PREVIEW_PRIVATE_DEPENDENCY_MISSING
+              exit 0
+            fi
+          done
           probe="preview-token-only-$(openssl rand -hex 18)"
-          docker run -d --name "$gateway" --network "$net" --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --security-opt no-new-privileges --cap-drop ALL --memory 350m --memory-swap 350m --pids-limit 64 -e AGENTZENTRALE_ACCESS_TOKEN="$probe" -e AGENTZENTRALE_LOCAL_AI=true -e HOST=0.0.0.0 -e PORT=8787 --mount "type=bind,src=$tmp/code/index.mjs,dst=/app/server/index.mjs,readonly" --entrypoint node "$prod_image" /app/server/index.mjs >"$tmp/gateway.id"
+          docker run -d --name "$gateway" --network "$net" --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m --security-opt no-new-privileges --cap-drop ALL --memory 350m --memory-swap 350m --pids-limit 64 -e AGENTZENTRALE_ACCESS_TOKEN="$probe" -e AGENTZENTRALE_LOCAL_AI=true -e HOST=0.0.0.0 -e PORT=8787 --mount "type=bind,src=$tmp/code/index.mjs,dst=/app/server/index.mjs,readonly" "${dep_args[@]}" --entrypoint node "$prod_image" /app/server/index.mjs >"$tmp/gateway.id"
           health=no
           for i in {1..32}; do
            pid="$(docker inspect --format '{{.State.Pid}}' "$gateway")"
