@@ -62,10 +62,23 @@ jobs:
           [[ "$(docker inspect -f '{{.Image}}' "$prod")" == 'sha256:276a7f8d3da706aa63410512b820f7c926c563c968ebc358eaa078d7d1fb0f2e' ]] || fail ROLLOUT_RUNTIME_CHANGED
           idle || fail ROLLOUT_LIVE_JOB_ACTIVE
           for timer in westbahn-booking.timer agentzentrale-control.timer agentzentrale-backup.timer; do
-           val="$(systemctl show -p NextElapseUSecRealtime --value "$timer")"
-           [[ -n "$val" && "$val" != n/a ]] || fail ROLLOUT_TIMER_TIME_UNKNOWN
-           next="$(date -d "$val" +%s)" || fail ROLLOUT_TIMER_TIME_UNKNOWN
-           (( next - $(date +%s) >= 210 )) || fail ROLLOUT_TIMER_NEAR
+            object="$(busctl call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager GetUnit s "$timer" | sed -n 's/^o "\([^"]*\)"$/\1/p')"
+            [[ "$object" == /org/freedesktop/systemd1/unit/* ]] || fail ROLLOUT_TIMER_OBJECT_UNKNOWN
+            realtime="$(busctl get-property org.freedesktop.systemd1 "$object" org.freedesktop.systemd1.Timer NextElapseUSecRealtime | awk '$1=="t"{print $2}')"
+            monotonic="$(busctl get-property org.freedesktop.systemd1 "$object" org.freedesktop.systemd1.Timer NextElapseUSecMonotonic | awk '$1=="t"{print $2}')"
+            if ! result="$(python3 - "$realtime" "$monotonic" <<'TIME'
+          import sys,time
+          r,m=map(int,sys.argv[1:])
+          mx=(1<<64)-1
+          d=[(v-now)//1000000 for v,now in [(r,time.time_ns()//1000),(m,time.monotonic_ns()//1000)] if 0<v<mx]
+          if not d: print("unknown");sys.exit(1)
+          print(min(d))
+          TIME
+            )"; then
+              echo "ROLLOUT_TIMER_TIME_UNKNOWN $timer"
+              exit 1
+            fi
+            if (( result < 210 )); then echo "ROLLOUT_TIMER_NEAR $timer ${result}s"; exit 1; fi
           done
           awk '/MemAvailable:/{exit !($2 >= 2200000)}' /proc/meminfo || fail ROLLOUT_LOW_RAM
           [[ "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/server/data"}}{{.Type}}{{end}}{{end}}' "$prod")" == volume ]] || fail ROLLOUT_DATA_NOT_PERSISTENT
