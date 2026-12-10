@@ -26,7 +26,7 @@ export function createLocalChat(fetchImpl = fetch) {
         headers:{'Content-Type':'application/json'},
         body: JSON.stringify({
           model,messages:[{role:'system',content:instructions},...safe],
-          temperature:0.35,max_tokens:112,stream:false,chat_template_kwargs:{enable_thinking:false}
+          temperature:0.0,max_tokens:112,stream:false,chat_template_kwargs:{enable_thinking:false}
         }),
       });
       if (!result.ok) throw new Error('inference failed');
