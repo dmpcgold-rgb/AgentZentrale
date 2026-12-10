@@ -15,7 +15,7 @@ def launch():
     adb("shell", "am", "start", "-n", PKG + "/.MainActivity")
 
 
-def label(needle, *, edit=False, seek_recent=False):
+def label(needle, *, edit=False, seek_recent=True):
     seen = []
     for attempt in range(12):
         try:
@@ -34,7 +34,7 @@ def label(needle, *, edit=False, seek_recent=False):
                         return ((x1+x2)//2, (y1+y2)//2)
             # The IME resize and scrollToEnd can land in different frames.
             # Android only includes visible chat bubbles in the UI tree.
-            if seek_recent and attempt in (2, 4, 6):
+            if not edit and seek_recent and attempt in (1, 3, 5):
                 for node in root.iter("node"):
                     if node.get("class") != "android.widget.ScrollView" or node.get("package") != PKG:
                         continue
@@ -51,7 +51,7 @@ def label(needle, *, edit=False, seek_recent=False):
     raise AssertionError(f"Nicht sichtbar: {needle}; sichtbar: {seen[-80:]}")
 
 
-def tap(needle, *, seek_recent=False):
+def tap(needle, *, seek_recent=True):
     x, y = label(needle, seek_recent=seek_recent)
     adb("shell", "input", "tap", str(x), str(y))
 
