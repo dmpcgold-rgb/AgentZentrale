@@ -1,0 +1,70 @@
+name: AgentZentrale private connection check
+on:
+  push:
+    branches: [ops/agentzentrale-private-dns-20261210]
+    paths: ['.github/workflows/agentzentrale-private-dns-check.yml']
+permissions:
+  contents: read
+jobs:
+  read-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Read and encrypt health signals
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+            echo "Configured SSH access not available"; exit 1
+          fi
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+          ssh-keygen -y -f "$tmp/key" </dev/null >/dev/null 2>&1 || { echo "Configured SSH key not usable"; exit 1; }
+          if ! timeout 55 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -s' > "$tmp/report" 2> "$tmp/err" <<'REMOTE'
+          set +e
+          date -u +%FT%TZ
+          systemctl is-active tailscaled || true
+          docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' agentzentrale-agentzentrale-1 2>/dev/null || true
+          curl --silent --max-time 5 --output /dev/null --write-out 'LOCAL_HTTP=%{http_code}\n' http://127.0.0.1:8787/health || true
+          command -v tailscale >/dev/null || exit 0
+          ts="$(timeout 8 tailscale status --json 2>/dev/null)"
+          printf '%s' "$ts" | python3 -c 'import json,sys; s=json.load(sys.stdin); n=s.get("Self") or {}; t=s.get("CurrentTailnet") or {}; print("TAILSCALE_STATE",s.get("BackendState"),"ONLINE",n.get("Online"),"DNS_SUFFIX",t.get("MagicDNSSuffix"),"MAGIC_DNS",t.get("MagicDNSEnabled"),"NAME",n.get("DNSName"),"KEY_EXPIRY",n.get("KeyExpiry"))' 2>/dev/null
+          fqdn="$(printf '%s' "$ts" | python3 -c 'import json,sys; print((json.load(sys.stdin).get("Self") or {}).get("DNSName","").rstrip("."))' 2>/dev/null)"
+          tail_ip="$(timeout 4 tailscale ip -4 2>/dev/null | head -1)"
+          if [[ "$fqdn" =~ ^[a-z0-9.-]+\.ts\.net$ && "$tail_ip" =~ ^100\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            getent ahostsv4 "$fqdn" | awk -v ip="$tail_ip" '$1==ip{found=1} END{print "SERVER_DNS_MATCH", found?"yes":"no"}'
+            curl --noproxy '*' --resolve "$fqdn:443:$tail_ip" --silent --max-time 7 --output /dev/null --write-out 'PRIVATE_HTTPS=%{http_code}\n' "https://$fqdn/health" || true
+          fi
+          timeout 5 tailscale serve status --json 2>/dev/null | python3 -c 'import json,sys; s=json.load(sys.stdin); print("SERVE_WEB",bool(s.get("Web")),"FUNNEL",any((s.get("AllowFunnel") or {}).values()))' 2>/dev/null || true
+          exit 0
+          REMOTE
+          then
+            printf '%s\n' REMOTE_CHECK_FAILED > "$tmp/report"
+          fi
+          cat >"$tmp/pub.pem" <<'PUB'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAqPvOU6bfr4gMezOb5FDQ
+          6dNszuIEClDC8Y3yBWPRqxo6xqP8c6VkuQbjy8UiYpdpX6PPAQvrddqs/5V4qYT0
+          fid6u4PjuObSKAOBQ6/SKp67Ksh8wVvkpnpmNVydpsKZPIApAZ0nq5bGrscCFJL6
+          vfURHylKz0TnXSo1KpRa0bNoT//v7CEsoNjo3UwFTe/rFDmbosZ9cLaharYkyH3c
+          C38Ce5xn+kxE6uMnfv6TrvmpygldiYZVWak2+wve+RUm2rayq1zQ6oU1ocfGiPqm
+          /mxMc7NCn+Tcltrnk3gMOV+nC8CLsIBZk+htgSaHjC7fDPFbci3qKvZm5z1J6CdN
+          Hxbu0JdclAU65w/h9L06aR8WLLwVvuveDKVd7/e2ZSihIDAK7Eqvx9ZpnHGe3VNC
+          Sy/1KaX1Vw/bbmrpxrhBnazyuhff+OzgBVYyHzIlhXE+qktngt0/QFhfY6iK4lRj
+          B7/9UknyEem6V7wsjawqtkkJ9dqUQKZnvjBLaJorzXdDAgMBAAE=
+          -----END PUBLIC KEY-----
+          PUB
+          openssl rand -hex 32 > "$tmp/password"
+          openssl pkeyutl -encrypt -pubin -inkey "$tmp/pub.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$tmp/password" -out "$tmp/envelope"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass file:"$tmp/password" -in "$tmp/report" -out "$tmp/encrypted"
+          echo "AUDIT_REPORT_KEY $(base64 -w0 "$tmp/envelope")"
+          echo "AUDIT_REPORT_BODY $(base64 -w0 "$tmp/encrypted")"
+          echo "Read-only monitoring run complete."
