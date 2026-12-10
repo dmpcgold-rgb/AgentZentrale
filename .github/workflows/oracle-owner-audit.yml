@@ -1,4 +1,4 @@
-name: Oracle owner audit (read only)
+name: Oracle owner recovery backup
 on:
   push:
     branches: [ops/oracle-owner-audit-20261210]
@@ -8,12 +8,12 @@ permissions:
 jobs:
   owner-audit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Read and encrypt owner audit
+      - name: Create and verify encrypted local backup
         shell: bash
         env:
           ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
@@ -31,12 +31,13 @@ jobs:
           printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
           printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
           ssh-keygen -y -f "$tmp/key" </dev/null >/dev/null 2>&1 || { echo "Configured SSH key not usable"; exit 1; }
-          if ! timeout 80 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -s' < ops/owner-audit/audit.sh > "$tmp/report" 2> "$tmp/err"; then
-            echo "Could not complete read-only SSH check with pinned host key and existing access"; exit 2
+          if ! timeout 340 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -s' < ops/owner-audit/audit.sh > "$tmp/report" 2> "$tmp/err"; then
+            echo "Remote operation did not succeed; inspect encrypted result"; failed=1
           fi
           openssl rand -hex 32 > "$tmp/password"
           openssl pkeyutl -encrypt -pubin -inkey ops/owner-audit/report-public.pem -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$tmp/password" -out "$tmp/envelope"
           openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass file:"$tmp/password" -in "$tmp/report" -out "$tmp/encrypted"
           echo "AUDIT_REPORT_KEY $(base64 -w0 "$tmp/envelope")"
           echo "AUDIT_REPORT_BODY $(base64 -w0 "$tmp/encrypted")"
-          echo "Read-only owner audit captured. No cloud resources were created."
+          echo "No cloud resources were created."
+          exit "${failed:-0}"

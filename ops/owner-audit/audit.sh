@@ -1,101 +1,83 @@
 #!/usr/bin/env bash
-(
-set -u
-export LC_ALL=C
-printf 'Checked UTC: '; date -u +%FT%TZ
-printf 'backup unit: '; systemctl show agentzentrale-backup.service --no-pager -p LoadState -p ActiveState -p Result -p ExecMainStatus -p ExecMainExitTimestamp --value | paste -sd ',' -
-printf 'backup script: '; systemctl show agentzentrale-backup.service --no-pager -p ExecStart --value | grep -oE '/opt/agentzentrale/[-_.a-zA-Z0-9/]+[.]sh' | head -1
-journalctl -u agentzentrale-backup.service -n 40 --no-pager -o cat 2>/dev/null | awk '
-  BEGIN{IGNORECASE=1}
-  /failed|error|skipped|missing|successful|backup_created|done|already running|not idle/ {print substr($0,1,160)}
-' | tail -15
-for p in /etc/agentzentrale/backup-passphrase /opt/agentzentrale/security/backup-recipient.txt; do
- if test -s "$p"; then printf '%s: ' "${p##*/}"; stat -c '%u:%a' "$p"; fi
-done
-if test -f /opt/agentzentrale/scripts/backup-agentzentrale.sh; then
- echo 'Legacy backup implementation present'
- grep -qE 'passphrase-file' /opt/agentzentrale/scripts/backup-agentzentrale.sh && echo 'Uses password file'
- grep -qE 'gpg.*decrypt|--decrypt' /opt/agentzentrale/scripts/backup-agentzentrale.sh && echo 'Includes decrypt verification'
- grep -qE '(^|[;&[:space:]])(find.+-delete|rm.+|docker stop|docker compose.+stop)' /opt/agentzentrale/scripts/backup-agentzentrale.sh && echo 'In-place cleanup/change exists, inspect before manual run'
-fi
-du -shx /opt/agentzentrale /etc /var/backups/agentzentrale 2>/dev/null || true
-# Print mount destinations; resolve path-location class privately.
-docker ps --format '{{.Names}}' 2>/dev/null | grep -E '^agentzentrale-' | while IFS= read -r n; do
- docker inspect --format '{{range .Mounts}}{{println .Type .Source .Destination}}{{end}}' "$n" | awk 'NF>=3{print $1, $2, $3}'
-done
-printf 'Boot livepatch/unattended upgrades (if installed): '; systemctl is-active unattended-upgrades.service 2>/dev/null || true
-printf 'Firewall filter summary: '; if command -v nft >/dev/null; then timeout 5 nft list ruleset 2>/dev/null | awk '/hook input/{print $0}'; fi
-)
+# Existing encrypted local storage only. No restarts, credential output, or cloud resource writes.
 set -Eeuo pipefail
+export LC_ALL=C
 umask 077
-script=/usr/local/sbin/agentzentrale-owner-monitor
-unit=/etc/systemd/system/agentzentrale-owner-monitor
-for p in "$script" "$unit.service" "$unit.timer"; do
- [[ ! -e "$p" && ! -L "$p" ]] || { echo 'Monitor path already exists; no files replaced'; exit 0; }
-done
-d=$(mktemp -d)
-ok=0; installed=0
-cleanup(){ if (( ! ok && installed )); then
- systemctl disable --now agentzentrale-owner-monitor.timer >/dev/null 2>&1 || true
- rm -f -- "$script" "$unit.service" "$unit.timer"
- systemctl daemon-reload || true
-fi; rm -rf -- "$d"; }
-trap cleanup EXIT
-cat > "$d/agentzentrale-owner-monitor.service" <<'UNIT'
-[Unit]
-Description=Read-only AgentZentrale and WESTbahn owner health check
-After=docker.service
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/agentzentrale-owner-monitor
-TimeoutStartSec=40s
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-UNIT
-cat > "$d/agentzentrale-owner-monitor.timer" <<'UNIT'
-[Unit]
-Description=Check AgentZentrale, WESTbahn and backup freshness
-[Timer]
-OnCalendar=*-*-* *:07,22,37,52:00
-Persistent=true
-Unit=agentzentrale-owner-monitor.service
-[Install]
-WantedBy=timers.target
-UNIT
-cat > "$d/monitor.sh" <<'MONITOR_EOF'
-#!/usr/bin/env bash
-# Passive monitor: no restart, no booking, no remote calls, no port.
-set -u
-problems=()
-if ! docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' agentzentrale-agentzentrale-1 2>/dev/null | grep -qx 'running healthy'; then problems+=(agentzentrale-unhealthy); fi
-for u in agentzentrale-control.timer westbahn-booking.timer agentzentrale-backup.timer fail2ban.service; do
- systemctl is-active --quiet "$u" || problems+=("$u-inactive")
-done
-for u in agentzentrale-control.service westbahn-booking.service agentzentrale-backup.service; do
- r=$(systemctl show "$u" -p Result --value)
- [[ $r == success ]] || problems+=("$u-failed")
-done
-disk=$(df -P / | awk 'NR==2 {gsub(/%/,"",$5);print $5}')
-if ! [[ "$disk" =~ ^[0-9]+$ ]] || (( disk>=85 )); then problems+=(root-disk-check); fi
-if ! find /var/backups/agentzentrale /var/backups/agentzentrale-recovery /opt/agentzentrale/security/backups -maxdepth 1 -type f \( -name '*.age' -o -name '*.gpg' \) -mmin -4320 -printf x -quit 2>/dev/null | grep -q x; then
- problems+=(no-recent-encrypted-backup)
+D=/opt/agentzentrale
+N=/opt/agentzentrale-n8n
+W="$D/westbahn-stable"
+A=/var/lib/docker/volumes/agentzentrale_agent-data/_data
+V=/var/lib/docker/volumes/agentzentrale_n8n_data/_data
+P=/etc/agentzentrale/backup-passphrase
+B=/var/backups/agentzentrale-recovery
+die(){ printf 'OWNER_BACKUP_FAILED: %s\n' "$*"; exit 1; }
+[[ -f "$P" && -s "$P" && ! -L "$P" && $(stat -c '%u:%a' "$P") == 0:600 ]] || die 'existing backup encryption password not usable'
+for x in "$D" "$N" "$W" "$A" "$V"; do [[ -d "$x" && ! -L "$x" ]] || die 'expected service state location missing'; done
+[[ -f "$V/database.sqlite" && ! -L "$V/database.sqlite" ]] || die 'expected n8n SQLite state absent'
+for f in confirmed_reservations.json pending_reservations.json booking_config.json auto_book.lock; do [[ -f "$W/$f" && ! -L "$W/$f" ]] || die 'expected WESTbahn state absent'; done
+available=$(df -B1 --output=avail /var/backups | tail -1)
+size=$(du -bsx "$D" "$N" "$A" "$V" /etc | awk '{n+=$1}END{printf "%.0f",n}')
+(( size>0 && size<4*1024*1024*1024 && available>size*2+2*1024*1024*1024 )) || die 'backup exceeds safe size or free space'
+upcoming=$(systemctl show westbahn-booking.timer -p NextElapseUSecRealtime --value)
+then=$(date -d "$upcoming" +%s) || die 'next booking uncertain'
+(( then-$(date +%s)>600 )) || die 'booking window too close'
+idle(){ local unit state; for unit in westbahn-booking.service westbahn-recovery.service; do
+ state=$(systemctl show "$unit" -p ActiveState --value)
+ [[ "$state" == inactive || "$state" == failed ]] || return 1
+done; }
+idle || die 'booking or recovery active'
+[[ ! -L "$B" ]] || die 'unsafe backup output'
+install -d -m700 "$B"
+[[ $(stat -c '%u:%a' "$B") == 0:700 ]] || die 'unsafe backup directory permissions'
+exec 8>"$B/.owner-backup.lock"; flock -n 8 || die 'backup busy'
+exec 9<>"$W/auto_book.lock"; flock -n 9 || die 'booking busy'
+idle || die 'booking changed'
+tmp=$(mktemp -d "$B/.pending.XXXXXXXX")
+trap 'rm -rf -- "$tmp"' EXIT
+mkdir "$tmp/checkpoint"
+# Use the SQLite backup interface instead of copying a live database or WAL.
+timeout 35 nice -n 10 python3 - "$V/database.sqlite" "$tmp/checkpoint/n8n-database.sqlite" <<'PYDB' || die 'consistent n8n DB snapshot failed'
+import sqlite3,sys
+source,dest=sys.argv[1:]
+with sqlite3.connect('file:'+source+'?mode=ro',uri=True) as a, sqlite3.connect(dest) as b:
+    a.backup(b,pages=100,sleep=.1)
+    if b.execute('PRAGMA quick_check').fetchone()!=('ok',): raise RuntimeError('SQLite quick_check failed')
+PYDB
+# Abort rather than copy another live SQLite data file without its own online snapshot.
+if find "$A" -type f \( -name '*.sqlite' -o -name '*.sqlite3' -o -name '*.db' \) -not -path '*/Default/*' -print -quit | grep -q .; then die 'additional application database needs a consistent export'; fi
+timeout 15 docker inspect --format '{{.Name}} {{.Config.Image}} {{.Image}}' agentzentrale-agentzentrale-1 agentzentrale-n8n >"$tmp/checkpoint/docker-images.txt"
+systemctl list-unit-files --type=service,timer --no-pager | grep -Ei 'agentzentrale|westbahn' >"$tmp/checkpoint/systemd-unit-inventory.txt"
+dpkg-query -W -f='${Package}\t${Version}\n' >"$tmp/checkpoint/packages.tsv"
+cat > "$tmp/checkpoint/scope.txt" <<'TXT'
+Application and configuration archive. Not a boot/block or OCI tenancy snapshot.
+n8n online SQLite snapshot: checkpoint/n8n-database.sqlite; restore to original database.sqlite with services stopped; do not restore obsolete WAL/SHM.
+Backup decryption key is not included. Recover credentials only on an isolated host, with WESTbahn timers disabled until reconciliation.
+Browsers can need fresh authentication after migration. Local checksum and tar verification do not prove a full service restore.
+TXT
+stamp=$(date -u +%Y%m%dT%H%M%SZ); name="owner-$stamp.tar.gz.gpg"
+test ! -e "$B/$name"
+# Exclude encryption password and recursive backup folders; never create a plaintext tar file.
+if ! timeout 125 nice -n 10 tar --format=pax --numeric-owner --xattrs --acls --one-file-system \
+  --exclude='etc/agentzentrale/backup-passphrase' \
+  --exclude='opt/agentzentrale/security/backups' \
+  --exclude='opt/agentzentrale/westbahn-stable/auto_book.lock' \
+  --exclude='var/lib/docker/volumes/agentzentrale_n8n_data/_data/database.sqlite*' \
+  --exclude='*/SingletonSocket' --exclude='*/SingletonLock' --exclude='*/SingletonCookie' \
+  --exclude='*/Cache' --exclude='*/Code Cache' --exclude='*/GPUCache' \
+  -C / -cf - "${D#/}" "${N#/}" "${A#/}" "${V#/}" etc -C "$tmp" checkpoint 2>"$tmp/tar.err" |
+ timeout 125 nice -n 10 gzip -1 |
+ timeout 125 gpg --batch --no-options --pinentry-mode loopback --passphrase-file "$P" --symmetric --cipher-algo AES256 --compress-algo none --output "$tmp/$name"; then
+ if grep -Fq 'file changed as we read it' "$tmp/tar.err"; then die 'live files changed during archive; no new archive published'; fi
+ die 'archive or encryption failed; no new archive published'
 fi
-if (( ${#problems[@]} )); then printf 'Owner monitor warning: %s\n' "${problems[*]}"; exit 1; fi
-echo 'Owner monitor: all checked signals normal'
-MONITOR_EOF
-bash -n "$d/monitor.sh"
-systemd-analyze calendar '*-*-* *:07,22,37,52:00' >/dev/null
-installed=1
-install -m750 "$d/monitor.sh" "$script"
-install -m644 "$d/agentzentrale-owner-monitor.service" "$unit.service"
-install -m644 "$d/agentzentrale-owner-monitor.timer" "$unit.timer"
-systemctl daemon-reload
-systemctl enable --now agentzentrale-owner-monitor.timer >/dev/null
-systemctl is-enabled --quiet agentzentrale-owner-monitor.timer
-systemctl is-active --quiet agentzentrale-owner-monitor.timer
-ok=1
-echo MONITOR_TIMER_ENABLED_ACTIVE
-systemctl start agentzentrale-owner-monitor.service || true
-journalctl -u agentzentrale-owner-monitor.service --no-pager -n 8 -o cat | grep -E '^Owner monitor'
+flock -u 9
+timeout 90 gpg --batch --no-options --pinentry-mode loopback --passphrase-file "$P" --decrypt "$tmp/$name" 2>/dev/null | tar -tzf - >"$tmp/list" || die 'encrypted archive read-back failed'
+for f in checkpoint/n8n-database.sqlite "${W#/}/confirmed_reservations.json" "${W#/}/booking_config.json" "${A#/}/"; do
+ grep -qxF "$f" "$tmp/list" || die 'expected restore member missing'
+done
+if grep -qxF 'etc/agentzentrale/backup-passphrase' "$tmp/list"; then die 'password exclusion failed'; fi
+(cd "$tmp"; sha256sum "$name" >"$name.sha256"; sha256sum -c "$name.sha256" >/dev/null)
+mv -T -- "$tmp/$name.sha256" "$B/$name.sha256"
+mv -T -- "$tmp/$name" "$B/$name"
+printf 'OWNER_BACKUP_CREATED %s bytes=%s SHA256=' "$name" "$(stat -c %s "$B/$name")"; cut -d' ' -f1 "$B/$name.sha256"
+printf 'Encrypted archive was decrypted and recovery contents verified; n8n DB quick-check passed. Local copy only.\n'
