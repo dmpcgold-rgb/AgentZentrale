@@ -1,0 +1,35 @@
+# Optional overlay. Use with the existing compose, never as a replacement.
+# Download and verify the pinned model according to README before starting.
+services:
+  agentzentrale:
+    environment:
+      AGENTZENTRALE_LOCAL_AI: "true"
+    networks:
+      default: {}
+      local_ai: {}
+  agentzentrale-ai:
+    image: ghcr.io/ggml-org/llama.cpp@sha256:a43fd2e2f8bb0caf7cf5ba80cbd017e4ba350ee72cfa91dcde8777b6950b444b
+    restart: unless-stopped
+    command: ["--model","/model.gguf","--alias","qwen3-0.6b","--host","0.0.0.0","--port","8080","--threads","1","--threads-batch","1","--parallel","1","--ctx-size","2048","--n-predict","112","--jinja"]
+    cpus: 0.60
+    mem_limit: 1400m
+    memswap_limit: 1400m
+    pids_limit: 64
+    read_only: true
+    user: "10001:10001"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    networks: [local_ai]
+    volumes:
+      - type: bind
+        source: ${AGENTZENTRALE_LOCAL_MODEL:?Set absolute path to the checked model}
+        target: /model.gguf
+        read_only: true
+        bind:
+          create_host_path: false
+networks:
+  local_ai:
+    internal: true
