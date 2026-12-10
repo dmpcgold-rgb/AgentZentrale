@@ -1,7 +1,9 @@
 import { AGENTS, prepareCommand } from './engine.js';
 import { qs } from '../api/client.js';
+import { localWorkspaceIntent } from './local-workspace.js';
 
 export const suggestions = Object.freeze([
+  { label: 'Offene Aufgaben', prompt: 'Was steht an?' },
   { label: 'Aufgabe', prompt: 'Aufgabe: ' },
   { label: 'Notiz', prompt: 'Notiz: ' },
   { label: 'Fähigkeiten', prompt: 'Fähigkeiten prüfen' },
@@ -13,6 +15,8 @@ export function routeConversation(input, connected) {
   const message = typeof input === 'string' ? input.trim() : '';
   if (!message) return { action: 'ignore' };
   if (message.length > 4000) return { action: 'hint', message: 'Die Nachricht darf höchstens 4.000 Zeichen haben.' };
+  const workspace = localWorkspaceIntent(message);
+  if (workspace) return { action:'workspace', ...workspace };
   if (/^(?:fähigkeiten(?: prüfen)?|was kannst du)\s*[?!.]?$/iu.test(message)) {
     return { action: 'tool', tool: 'capabilities', message, connected: Boolean(connected) };
   }
@@ -61,7 +65,7 @@ const gitPath = value => value.length <= 300 && value.split('/').every(part =>
   part.trim() && part.trim() !== '.' && part.trim() !== '..' && /^[a-z\d ._@()+-]+$/i.test(part));
 const sensitivePath = value => /(?:^|\/)(?:\.env(?:\..*)?|\.git|\.ssh|\.aws|id_(?:rsa|ed25519)|.*(?:credentials|secrets|token|keychain|keystore).*|.*\.(?:pem|p12|pfx|key|jks))(?=\/|$)/i.test(value);
 const PREVIEW_LENGTH = 3600;
-const LOCAL = 'Offline: Aufgaben und Notizen speichern. E-Mail- und Termintexte vorbereiten sowie eine Browsersuche öffnen; kein automatischer Versand und keine Kalenderbuchung.';
+const LOCAL = 'Offline: Aufgaben und Notizen speichern und wiederfinden, Aufgaben im Chat abhaken. E-Mail- und Termintexte vorbereiten sowie eine Browsersuche öffnen; kein automatischer Versand und keine Kalenderbuchung.';
 
 export async function inspectCapabilities(connected, request) {
   if (!connected) return {

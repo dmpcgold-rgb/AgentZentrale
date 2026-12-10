@@ -150,3 +150,10 @@ Die Browser-Suche ist unabhängig vom echten Buchungsadapter. Sie öffnet die of
 
 - `Fähigkeiten prüfen`: Zeigt die Offline-Funktionen und testet, ob das gespeicherte Gateway erreichbar ist. Ein gemeldetes KI-/GitHub-Setup ist noch kein bestätigter Zugriff auf diese Dienste.
 - `GitHub-Datei: dmpcgold-rgb/AgentZentrale README.md`: Ruft ausschließlich die angegebene Textdatei über das vorhandene Gateway ab. Der Chat lässt `dmpcgold-rgb` und `dmpcwien` zu; das Gateway prüft seine eigene Freigabe und den GitHub-Zugriff erneut. Bekannte Schlüssel- und Anmeldedateien sind im Chat gesperrt. Die Vorschau zeigt höchstens 3.600 Zeichen. Dateitext wird weder gespeichert noch als KI-Kontext oder Anweisung verwendet. Nur Dateiname und gelesener Dateistand bleiben im lokalen Chatverlauf.
+
+### 1.6.2 – Lokale Aufgaben und Notizen im Chat
+
+- **„Was steht an?“** zeigt offene Aufgaben. **„Zeig mir alle Aufgaben“** und **„Zeig mir erledigte Aufgaben“** ändern die Ansicht.
+- **„Was habe ich zu Wien notiert?“** findet passende Notizen ausschließlich auf dem Gerät. Die Treffer werden nicht in den KI-Verlauf kopiert.
+- **„Markiere Rechnung prüfen als erledigt“** schlägt passende Aufgaben vor. Erst ein Tipp auf die konkrete Aufgabe ändert ihren Status. Mit **„Wieder öffnen: Rechnung prüfen“** geht es auch zurück.
+- Es braucht keinen neuen Server, keine zusätzlichen Berechtigungen und keine kostenpflichtige Schnittstelle. Buchungswege bleiben unverändert.

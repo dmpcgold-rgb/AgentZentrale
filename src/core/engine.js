@@ -80,6 +80,18 @@ export function updateState(state, event) {
       if (!approval || approval.status !== 'pending') return state;
       return { ...state, approvals: state.approvals.map(a => a.id === event.id ? { ...a, status: event.status } : a), events: [{ id: event.eventId, at: now, text: (event.status === 'approved' ? 'Freigegeben: ' : event.status === 'failed' ? 'Fehlgeschlagen: ' : 'Abgelehnt: ') + approval.label }, ...state.events].slice(0, 150) };
     }
+    case 'SET_TASK_DONE_FROM_CHAT': {
+      const task = state.tasks.find(t => t.id === event.id);
+      if (!task || task.title !== event.expectedTitle || task.done !== event.expectedDone ||
+          typeof event.done !== 'boolean' || event.done === task.done) return state;
+      const text = (event.done ? 'Erledigt: ' : 'Wieder geöffnet: ') + task.title;
+      const next = {
+        ...state, tasks:state.tasks.map(t => t.id === task.id ? {...t,done:event.done} : t),
+        events:[{id:event.eventId,at:now,text}, ...state.events].slice(0,150),
+      };
+      return updateState(next, {type:'CHAT_MESSAGE',id:event.eventId,role:'assistant',content:text,scope:'local',
+        agent:'Aufgaben-Agent',status:event.done ? 'Erledigt' : 'Offen',destination:'Aufgaben',at:now});
+    }
     case 'TOGGLE_TASK': {
       const task = state.tasks.find(t => t.id === event.id);
       if (!task) return state;

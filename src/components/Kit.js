@@ -18,9 +18,9 @@ export function Body({ children, style }) {
 export function Muted({ children, style }) {
   return <Text style={[styles.muted, style]}>{children}</Text>;
 }
-export function ActionButton({ title, onPress, icon, secondary = false, danger = false, disabled = false, style }) {
+export function ActionButton({ title, onPress, icon, secondary = false, danger = false, disabled = false, style, accessibilityLabel }) {
   return <Pressable
-    accessibilityRole="button" accessibilityLabel={title}
+    accessibilityRole="button" accessibilityLabel={accessibilityLabel || title} accessibilityState={{ disabled }}
     disabled={disabled} onPress={onPress}
     style={({ pressed }) => [styles.button, secondary && styles.secondary, danger && styles.danger, disabled && { opacity: .4 }, pressed && { opacity: .75 }, style]}
   >

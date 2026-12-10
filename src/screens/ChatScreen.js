@@ -6,17 +6,20 @@ import { useData } from '../store/DataContext';
 import { useRemote } from '../store/RemoteContext';
 import { inspectCapabilities, readGithubPreview, remoteHistory, routeConversation, suggestions } from '../core/conversation';
 import { T } from '../theme';
+import { inspectWorkspace } from '../core/local-workspace';
 import { ActionButton, Body, Card, Muted, styles } from '../components/Kit';
 
 const uid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 export default function ChatScreen({ navigation }) {
-  const { data, apply, submitCommand } = useData();
+  const { data, apply, submitCommand, canSave, storageError } = useData();
   const { connected, request, loading } = useRemote();
   const [text, setText] = useState('');
   const [pending, setPending] = useState(null);
   const [hint, setHint] = useState('');
   const [menu, setMenu] = useState(false);
   const [filePreview, setFilePreview] = useState(null);
+  const [workspaceIntent, setWorkspaceIntent] = useState(null);
+  const workspace = workspaceIntent ? inspectWorkspace(workspaceIntent,data) : null;
   const busy = useRef(false), list = useRef(null), input = useRef(null);
   const open = name => navigation.getParent()?.navigate(name);
   const approvals = data.approvals.filter(item => item.status === 'pending').length;
@@ -30,6 +33,12 @@ export default function ChatScreen({ navigation }) {
     if (turn.action === 'hint') { setHint(turn.message); return; }
     setHint('');
     setFilePreview(null);
+    setWorkspaceIntent(null);
+    if (turn.action === 'workspace') {
+      setWorkspaceIntent(turn);
+      setText('');
+      return;
+    }
     if (turn.action === 'local') {
       const result = submitCommand(turn.message);
       save('user', turn.message, 'local');
@@ -79,10 +88,16 @@ export default function ChatScreen({ navigation }) {
         {agent:'KI-Assistent', status:'Nicht abgeschlossen'});
     } finally { busy.current = false; setPending(null); }
   }
+  function changeTask(item) {
+    if (!canSave) return;
+    apply({type:'SET_TASK_DONE_FROM_CHAT', id:item.id, expectedTitle:item.text, expectedDone:item.expectedDone, done:item.done});
+    setWorkspaceIntent(null);
+  }
   function clearHistory() {
     if (busy.current) return;
     setMenu(false);
     setFilePreview(null);
+    setWorkspaceIntent(null);
     Alert.alert('Chatverlauf löschen?', 'Nur die Chatnachrichten werden gelöscht. Aufgaben, Notizen und Freigaben bleiben erhalten.', [
       {text:'Abbrechen', style:'cancel'},
       {text:'Löschen', style:'destructive', onPress:() => apply({type:'CLEAR_CHAT'})},
@@ -110,6 +125,7 @@ export default function ChatScreen({ navigation }) {
         <ActionButton title="Einstellungen" secondary onPress={() => {setMenu(false); open('Einstellungen');}}/>
         {visible.length > 0 ? <ActionButton title="Chatverlauf löschen" danger disabled={!!pending} onPress={clearHistory}/> : null}
       </View> : null}
+      {storageError ? <View style={s.storageWarning}><Muted>{storageError}</Muted></View> : null}
       {approvals > 0 ? <Pressable accessibilityRole="button" style={s.approval} onPress={() => navigation.navigate('Freigaben')}>
         <Ionicons name="shield-checkmark-outline" color={T.accent} size={19}/>
         <Text style={s.approvalText}>{approvals} {approvals === 1 ? 'Aktion wartet auf Freigabe' : 'Aktionen warten auf Freigabe'}</Text>
@@ -117,7 +133,7 @@ export default function ChatScreen({ navigation }) {
       </Pressable> : null}
       <ScrollView ref={list} contentContainerStyle={s.list} keyboardShouldPersistTaps="handled"
         onContentSizeChange={() => list.current?.scrollToEnd({animated:false})}>
-        {visible.length === 0 ? <View style={s.empty}>
+        {visible.length === 0 && !workspace ? <View style={s.empty}>
           <Text accessibilityRole="header" style={styles.heading}>Was soll ich für dich tun?</Text>
           <Muted>Aufgaben und Notizen bleiben auf diesem Gerät. Entwürfe mit Außenwirkung landen zuerst unter Freigaben.</Muted>
           <View style={s.chips}>{suggestions.map(({label,prompt}) => <Pressable key={label} accessibilityRole="button"
@@ -129,6 +145,26 @@ export default function ChatScreen({ navigation }) {
           {item.destination ? <ActionButton secondary title={item.destination + ' öffnen'} style={s.destination}
             onPress={() => navigation.navigate(item.destination)}/> : null}
         </View>)}
+        {workspace ? <Card style={s.preview}>
+          <Text accessibilityRole="header" style={styles.itemTitle}>{workspace.title}</Text>
+          <Muted accessibilityLiveRegion="polite">{workspace.count === 0 ? workspace.empty
+            : workspace.confirm ? 'Wähle die Aufgabe, die du ändern möchtest.' : 'Nur auf diesem Gerät · ' + workspace.count}</Muted>
+          {workspace.entries.map(item => workspace.confirm ?
+            <View key={item.id} style={s.workspaceEntry}>
+              <Text style={styles.itemTitle}>{item.text}</Text>
+              {item.createdAt && Number.isFinite(Date.parse(item.createdAt)) ?
+                <Muted>{new Date(item.createdAt).toLocaleDateString('de-AT')}</Muted> : null}
+              <ActionButton title={item.done ? 'Als erledigt markieren' : 'Wieder öffnen'}
+                accessibilityLabel={(item.done ? 'Als erledigt markieren: ' : 'Wieder öffnen: ') + item.text}
+                secondary disabled={!canSave} onPress={() => changeTask(item)}/>
+            </View> : <View key={item.id} style={s.workspaceEntry}>
+              <Text selectable style={s.workspaceText}>{item.text}</Text>
+              {item.done !== undefined ? <Muted>{item.done ? 'Erledigt' : 'Offen'}</Muted> : null}
+            </View>)}
+          {workspace.count > workspace.entries.length ? <Muted>Die ersten {workspace.entries.length} von {workspace.count} Treffern.</Muted> : null}
+          {workspace.destination ? <ActionButton title="Aufgaben öffnen" secondary onPress={() => navigation.navigate(workspace.destination)}/> : null}
+          <ActionButton title="Ergebnis schließen" secondary onPress={() => setWorkspaceIntent(null)}/>
+        </Card> : null}
         {filePreview ? <Card style={s.preview}>
           <Text style={s.label}>GitHub · Dateivorschau (nur lesen)</Text>
           <Muted>{filePreview.name} · Stand {filePreview.sha}</Muted>
@@ -160,6 +196,9 @@ export default function ChatScreen({ navigation }) {
 
 const s = StyleSheet.create({
   preview: {gap:8, marginTop:8},
+  storageWarning:{paddingHorizontal:15,paddingTop:6},
+  workspaceEntry:{gap:5,paddingVertical:8,borderTopWidth:1,borderTopColor:T.line},
+  workspaceText:{color:T.text,fontSize:15,lineHeight:21},
   fileText: {color:T.text, fontFamily:Platform.OS === 'android' ? 'monospace' : 'Courier', fontSize:12, lineHeight:18},
   screen:{flex:1, backgroundColor:T.bg}, flex:{flex:1},
   header:{paddingHorizontal:15,paddingVertical:9,flexDirection:'row',alignItems:'center',gap:10,borderBottomWidth:1,borderBottomColor:T.line},
