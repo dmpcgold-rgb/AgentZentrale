@@ -15,7 +15,7 @@ def launch():
     adb("shell", "am", "start", "-n", PKG + "/.MainActivity")
 
 
-def label(needle, *, edit=False):
+def label(needle, *, edit=False, seek_recent=False):
     seen = []
     for attempt in range(12):
         try:
@@ -32,14 +32,27 @@ def label(needle, *, edit=False):
                     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
                     if x2 > x1 and y2 > y1:
                         return ((x1+x2)//2, (y1+y2)//2)
+            # The IME resize and scrollToEnd can land in different frames.
+            # Android only includes visible chat bubbles in the UI tree.
+            if seek_recent and attempt in (2, 4, 6):
+                for node in root.iter("node"):
+                    if node.get("class") != "android.widget.ScrollView" or node.get("package") != PKG:
+                        continue
+                    x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
+                    if y2 - y1 < 150:
+                        continue
+                    x = (x1 + x2) // 2
+                    gap = (y2 - y1) // 5
+                    adb("shell", "input", "swipe", str(x), str(y2-gap), str(x), str(y1+gap), "250")
+                    break
         except (ET.ParseError, sp.SubprocessError, ValueError):
             pass
         time.sleep(1)
     raise AssertionError(f"Nicht sichtbar: {needle}; sichtbar: {seen[-80:]}")
 
 
-def tap(needle):
-    x, y = label(needle)
+def tap(needle, *, seek_recent=False):
+    x, y = label(needle, seek_recent=seek_recent)
     adb("shell", "input", "tap", str(x), str(y))
 
 
@@ -105,15 +118,15 @@ label("Der Mond hat einen Durchmesser von rund 3.475 km.")
 chat("Die Erde")
 label("Die Erde hat einen mittleren Durchmesser von rund 12.742 km.")
 chat("Sonne")
-label("Die Sonne hat einen Durchmesser von rund 1,4 Millionen km.")
+label("Die Sonne hat einen Durchmesser von rund 1,4 Millionen km.", seek_recent=True)
 chat("Schau mal GitHub nach")
-label("GitHub · Ziel fehlt")
-tap("GitHub öffnen")
+label("GitHub · Ziel fehlt", seek_recent=True)
+tap("GitHub öffnen", seek_recent=True)
 label("GitHub-Agent")
 adb("shell", "input", "keyevent", "4")
 chat("Recherchiere: Testanfrage", use_enter=False)
-label("Recherche-Agent · Freigabe nötig")
-tap("Freigaben öffnen")
+label("Recherche-Agent · Freigabe nötig", seek_recent=True)
+tap("Freigaben öffnen", seek_recent=True)
 label("Websuche: Testanfrage")
 tap("Chat")
 chat("GitHub-Projekt: Gym Coach")
