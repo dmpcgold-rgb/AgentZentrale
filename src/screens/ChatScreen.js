@@ -130,7 +130,7 @@ export default function ChatScreen({ navigation }) {
   }
   const visible = pending && !pending.tool ? [...data.chat, pending] : data.chat;
   return <SafeAreaView edges={['top']} style={s.screen}>
-    <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <KeyboardAvoidingView style={s.flex} behavior="padding">
       <View style={s.header}>
         <View style={s.avatar}><Ionicons name="sparkles-outline" color={T.accent} size={23}/></View>
         <View style={s.flex}>

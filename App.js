@@ -34,7 +34,7 @@ function Tabs() {
     tabBarStyle: { backgroundColor: T.surface, borderTopColor: T.line, height: 70, paddingTop: 8, paddingBottom: 10 },
     tabBarIcon: ({ color, size }) => <Ionicons name={icons[route.name]} size={size} color={color} />
   })}>
-    <Tab.Screen name="KI" component={ChatScreen} options={{ title: 'Chat' }} />
+    <Tab.Screen name="KI" component={ChatScreen} options={{ title: 'Chat', tabBarHideOnKeyboard: true }} />
     <Tab.Screen name="Aufgaben" component={TasksScreen} />
     <Tab.Screen name="Freigaben" component={ApprovalsScreen} />
     <Tab.Screen name="Zentrale" component={HubScreen} options={{ title: 'Mehr' }} />

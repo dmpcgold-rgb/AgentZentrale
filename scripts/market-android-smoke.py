@@ -1,4 +1,4 @@
-"""Verify a signed 1.6.4 to 1.6.5 Android update and market navigation."""
+"""Verify signed 1.6.5 → 1.6.6, real IME geometry and market navigation."""
 import re
 import subprocess as sp
 import time
@@ -77,16 +77,88 @@ def chat(message, *, use_enter=True):
         tap("Nachricht senden")
 
 
-assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.4-release.apk")
+def bounds(node):
+    return tuple(map(int, re.findall(r"\d+", node.get("bounds", ""))))
+
+
+def layout():
+    adb("shell", "uiautomator", "dump", "/sdcard/az-layout.xml")
+    nodes = list(ET.fromstring(adb("exec-out", "cat", "/sdcard/az-layout.xml")).iter("node"))
+    edit = next(n for n in nodes if n.get("package") == PKG and n.get("class") == "android.widget.EditText")
+    send = next(n for n in nodes if n.get("package") == PKG and n.get("content-desc") == "Nachricht senden")
+    return edit, send
+
+
+def visible_ime_top():
+    # Use the platform IME inset, not a guessed keyboard height or a clipped UI node.
+    state = adb("shell", "dumpsys", "window", "displays")
+    top = []
+    for line in state.splitlines():
+        if not re.search(r"\btype=ime\b", line, re.I) or not re.search(r"\b(?:mVisible|visible)=true\b", line, re.I):
+            continue
+        rect = re.search(r"(?:mFrame|frame)=\[(\d+),(\d+)\]\[(\d+),(\d+)\]", line)
+        if rect and int(rect[2]) < int(rect[4]):
+            top.append(int(rect[2]))
+    return min(top) if top else None
+
+
+def wait_ime(show):
+    last = None
+    for _ in range(20):
+        last = visible_ime_top()
+        if bool(last is not None) == show:
+            return last
+        time.sleep(0.35)
+    raise AssertionError(f"Android IME visibility did not become {show}; last top: {last}")
+
+
+def assert_above_ime(draft_text, closed_layout):
+    keyboard_top = wait_ime(True)
+    edit, send = layout()
+    for node, previous in zip((edit, send), closed_layout):
+        x1, y1, x2, y2 = bounds(node)
+        assert x2 > x1 and y2 - y1 >= bounds(previous)[3] - bounds(previous)[1] - 4, node.attrib
+        assert y2 <= keyboard_top, (node.attrib, keyboard_top)
+    assert bounds(edit)[3] < bounds(closed_layout[0])[3], edit.attrib
+    if draft_text is not None:
+        assert edit.get("text") == draft_text, edit.attrib
+    return edit
+
+
+def keyboard_regression():
+    probe = "Aufgabe: Tastatur Regression"
+    wait_ime(False)
+    closed = layout()
+    x, y = label("Chat-Eingabefeld", edit=True)
+    adb("shell", "input", "tap", str(x), str(y))
+    assert_above_ime(None, closed)
+    type_text(probe)
+    assert_above_ime(probe, closed)
+    adb("shell", "input", "keyevent", "4")
+    wait_ime(False)
+    edit, _ = layout()
+    assert edit.get("text") == probe and abs(bounds(edit)[3] - bounds(closed[0])[3]) <= 16, edit.attrib
+    x, y = label("Chat-Eingabefeld", edit=True)
+    adb("shell", "input", "tap", str(x), str(y))
+    assert_above_ime(probe, closed)
+    adb("shell", "input", "keyevent", "KEYCODE_ENTER")
+    label("Aufgaben-Agent · Gespeichert")
+    wait_ime(False)
+    print("PASS: real software keyboard, readable draft and send button, preserved draft after hide/reopen, Enter sends.")
+
+
+adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
+assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.5-release.apk")
 before = uid()
 launch()
 chat("Aufgabe: Markt Regression", use_enter=False)
 label("Aufgaben-Agent · Gespeichert")
 time.sleep(1)
 adb("shell", "am", "force-stop", PKG)
-assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.5-release.apk")
+assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.6-release.apk")
 assert before == uid()
 launch()
+keyboard_regression()
 chat("Was steht an?")
 label("Offene Aufgaben")
 label("Markt Regression")
