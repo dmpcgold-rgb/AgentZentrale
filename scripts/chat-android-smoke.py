@@ -128,7 +128,10 @@ chat("Recherchiere: Testanfrage", use_enter=False)
 label("Recherche-Agent · Freigabe nötig", seek_recent=True)
 tap("Freigaben öffnen", seek_recent=True)
 label("Websuche: Testanfrage")
-tap("Chat")
+# The Android tab text is a child, not a clickable tab. Relaunch on Chat
+# after verifying that the guarded request remains in the approval queue.
+adb("shell", "am", "force-stop", PKG)
+launch()
 chat("GitHub-Projekt: Gym Coach")
 label("Für GitHub-Projekte zuerst den Server in den Einstellungen verbinden.")
 print("PASS: signed update 1.6.3→1.6.4, unchanged UID, preserved notes/tasks, explicit disambiguation, persisted outcome existing approval, Enter submits, sourced dimensions and GitHub navigation.")
