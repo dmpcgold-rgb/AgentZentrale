@@ -1,0 +1,68 @@
+name: AgentZentrale inspect selected runtime chat hooks
+on:
+  push:
+    branches: [ops/agentzentrale-local-ai-20261210]
+    paths: ['.github/workflows/agentzentrale-private-chat-hooks.yml']
+permissions:
+  contents: read
+jobs:
+  read-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Read and encrypt health signals
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+            echo "Configured SSH access not available"; exit 1
+          fi
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+          ssh-keygen -y -f "$tmp/key" </dev/null >/dev/null 2>&1 || { echo "Configured SSH key not usable"; exit 1; }
+          if ! timeout 55 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -s' > "$tmp/report" 2> "$tmp/err" <<'REMOTE'
+          set -eu
+          prod=agentzentrale-agentzentrale-1
+          export LC_ALL=C
+          printf 'CURRENT_RUNTIME\n'
+          docker exec "$prod" sha256sum /app/server/index.mjs
+          docker exec "$prod" node --version
+          docker exec "$prod" sed -n '/^import .*node:http/ p; /const aiEnabled/ p; /async function ai(/ p; /KI nicht eingerichtet/ p; /is(.GET., .\/health.)/ p; /is(.POST., .\/chat.)/,+10p' /app/server/index.mjs | sed -E "s/[A-Za-z0-9_-]{72,}/[redacted]/g"
+          printf 'COMPOSE_OVERRIDE_SHAPE\n'
+          if test -f /opt/agentzentrale/compose.override.yaml; then
+           awk '/^[[:alnum:] _-]+:([[:space:]]|$)/ {line=$0; sub(/:.*/,":",line); print line}' /opt/agentzentrale/compose.override.yaml
+          fi
+          printf 'COMPOSE_STATE\n'
+          docker inspect -f '{{.State.Health.Status}} {{index .Config.Labels "com.docker.compose.project.working_dir"}} {{index .Config.Labels "com.docker.compose.project.config_files"}}' "$prod"
+          docker inspect -f '{{range .Mounts}}{{println .Type .Destination}}{{end}}' "$prod"
+          REMOTE
+          then
+            printf '%s\n' REMOTE_CHECK_FAILED > "$tmp/report"
+          fi
+          cat >"$tmp/pub.pem" <<'PUB'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAqPvOU6bfr4gMezOb5FDQ
+          6dNszuIEClDC8Y3yBWPRqxo6xqP8c6VkuQbjy8UiYpdpX6PPAQvrddqs/5V4qYT0
+          fid6u4PjuObSKAOBQ6/SKp67Ksh8wVvkpnpmNVydpsKZPIApAZ0nq5bGrscCFJL6
+          vfURHylKz0TnXSo1KpRa0bNoT//v7CEsoNjo3UwFTe/rFDmbosZ9cLaharYkyH3c
+          C38Ce5xn+kxE6uMnfv6TrvmpygldiYZVWak2+wve+RUm2rayq1zQ6oU1ocfGiPqm
+          /mxMc7NCn+Tcltrnk3gMOV+nC8CLsIBZk+htgSaHjC7fDPFbci3qKvZm5z1J6CdN
+          Hxbu0JdclAU65w/h9L06aR8WLLwVvuveDKVd7/e2ZSihIDAK7Eqvx9ZpnHGe3VNC
+          Sy/1KaX1Vw/bbmrpxrhBnazyuhff+OzgBVYyHzIlhXE+qktngt0/QFhfY6iK4lRj
+          B7/9UknyEem6V7wsjawqtkkJ9dqUQKZnvjBLaJorzXdDAgMBAAE=
+          -----END PUBLIC KEY-----
+          PUB
+          openssl rand -hex 32 > "$tmp/password"
+          openssl pkeyutl -encrypt -pubin -inkey "$tmp/pub.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$tmp/password" -out "$tmp/envelope"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass file:"$tmp/password" -in "$tmp/report" -out "$tmp/encrypted"
+          echo "AUDIT_REPORT_KEY $(base64 -w0 "$tmp/envelope")"
+          echo "AUDIT_REPORT_BODY $(base64 -w0 "$tmp/encrypted")"
+          echo "Read-only monitoring run complete."
