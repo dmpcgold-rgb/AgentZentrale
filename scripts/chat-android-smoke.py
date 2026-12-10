@@ -15,7 +15,8 @@ def launch():
     adb("shell", "am", "start", "-n", PKG + "/.MainActivity")
 
 
-def label(needle):
+def label(needle, *, edit=False):
+    seen = []
     for attempt in range(12):
         try:
             adb("shell", "uiautomator", "dump", "/sdcard/az-ui.xml")
@@ -23,14 +24,18 @@ def label(needle):
             for node in root.iter("node"):
                 text = node.get("text", "")
                 desc = node.get("content-desc", "")
-                if text == needle or desc == needle:
+                klass = node.get("class", "")
+                if text or desc or klass.endswith("EditText"):
+                    seen.append((klass, text, desc))
+                match = (klass.endswith("EditText") and node.get("package") == PKG) if edit else (text == needle or desc == needle)
+                if match:
                     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds", "")))
                     if x2 > x1 and y2 > y1:
                         return ((x1+x2)//2, (y1+y2)//2)
         except (ET.ParseError, sp.SubprocessError, ValueError):
             pass
         time.sleep(1)
-    raise AssertionError(f"Nicht sichtbar: {needle}")
+    raise AssertionError(f"Nicht sichtbar: {needle}; sichtbar: {seen[-80:]}")
 
 
 def tap(needle):
@@ -48,26 +53,30 @@ def uid():
     return listing.split("uid:", 1)[1]
 
 
-def chat(message):
-    tap("Nachricht an die AgentZentrale")
+def chat(message, *, use_enter=True):
+    x, y = label("Chat-Eingabefeld", edit=True)
+    adb("shell", "input", "tap", str(x), str(y))
     type_text(message)
-    adb("shell", "input", "keyevent", "4")
-    tap("Nachricht senden")
+    if use_enter:
+        adb("shell", "input", "keyevent", "KEYCODE_ENTER")
+    else:
+        adb("shell", "input", "keyevent", "4")
+        tap("Nachricht senden")
 
 
 assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.1-release.apk")
 before = uid()
 launch()
-chat("Aufgabe: Rechnung pruefen")
+chat("Aufgabe: Rechnung pruefen", use_enter=False)
 label("Aufgaben-Agent · Gespeichert")
-chat("Aufgabe: Rechnung bezahlen")
+chat("Aufgabe: Rechnung bezahlen", use_enter=False)
 label("Aufgaben-Agent · Gespeichert")
-chat("Notiz: Wien Plan A")
+chat("Notiz: Wien Plan A", use_enter=False)
 label("Notizen-Agent · Gespeichert")
 # Stop only after the existing async storage effect persisted.
 time.sleep(1)
 adb("shell", "am", "force-stop", PKG)
-assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.2-release.apk")
+assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.3-release.apk")
 assert before == uid()
 launch()
 chat("Was steht an?")
@@ -91,8 +100,19 @@ launch()
 chat("Zeig mir erledigte Aufgaben")
 label("Erledigte Aufgaben")
 label("Rechnung pruefen")
-chat("Recherchiere: Testanfrage")
+chat("Wie gross ist der Mond?")
+label("Der Mond hat einen Durchmesser von rund 3.475 km.")
+chat("Die Erde")
+label("Die Erde hat einen mittleren Durchmesser von rund 12.742 km.")
+chat("Sonne")
+label("Die Sonne hat einen Durchmesser von rund 1,4 Millionen km.")
+chat("Schau mal GitHub nach")
+label("GitHub · Ziel fehlt")
+tap("GitHub öffnen")
+label("GitHub-Agent")
+adb("shell", "input", "keyevent", "4")
+chat("Recherchiere: Testanfrage", use_enter=False)
 label("Recherche-Agent · Freigabe nötig")
 tap("Freigaben öffnen")
 label("Websuche: Testanfrage")
-print("PASS: signed update 1.6.1→1.6.2, unchanged UID, preserved notes/tasks, explicit disambiguation, persisted outcome and existing approval.")
+print("PASS: signed update 1.6.1→1.6.3, unchanged UID, preserved notes/tasks, explicit disambiguation, persisted outcome existing approval, Enter submits, sourced dimensions and GitHub navigation.")

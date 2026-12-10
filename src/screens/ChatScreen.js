@@ -20,23 +20,31 @@ export default function ChatScreen({ navigation }) {
   const [filePreview, setFilePreview] = useState(null);
   const [workspaceIntent, setWorkspaceIntent] = useState(null);
   const workspace = workspaceIntent ? inspectWorkspace(workspaceIntent,data) : null;
+  const draft = useRef('');
   const busy = useRef(false), list = useRef(null), input = useRef(null);
   const open = name => navigation.getParent()?.navigate(name);
   const approvals = data.approvals.filter(item => item.status === 'pending').length;
   function save(role, content, scope, extra = {}) {
     apply({type:'CHAT_MESSAGE', id:uid(), role, content, scope, ...extra});
   }
+  function changeDraft(value) { draft.current = value; setText(value); }
   async function send() {
     if (busy.current) return;
-    const turn = routeConversation(text, connected);
+    const turn = routeConversation(draft.current, connected, data.chat);
     if (turn.action === 'ignore') return;
     if (turn.action === 'hint') { setHint(turn.message); return; }
     setHint('');
     setFilePreview(null);
     setWorkspaceIntent(null);
+    changeDraft('');
+    if (turn.action === 'fact' || turn.action === 'github-guide') {
+      save('user', turn.message, 'local');
+      save('assistant', turn.answer, 'local', turn.action === 'fact' ? {agent:turn.agent}
+        : {agent:'GitHub', status:'Ziel fehlt', destination:'GitHub'});
+      return;
+    }
     if (turn.action === 'workspace') {
       setWorkspaceIntent(turn);
-      setText('');
       return;
     }
     if (turn.action === 'local') {
@@ -46,11 +54,9 @@ export default function ChatScreen({ navigation }) {
         agent: turn.agent, status: result.ok ? turn.status : 'Nicht ausgeführt',
         destination: result.ok ? turn.destination : undefined,
       });
-      setText('');
       return;
     }
     busy.current = true;
-    setText('');
     setPending({id:uid(), role:'user', content:turn.message, tool: turn.action === 'tool',
       activity: turn.tool === 'capabilities' ? 'Fähigkeiten werden geprüft …'
         : turn.tool === 'github-file' ? 'GitHub-Datei wird gelesen …' : 'KI-Assistent antwortet …'});
@@ -104,7 +110,7 @@ export default function ChatScreen({ navigation }) {
     ]);
   }
   function inject(prompt) {
-    setText(prompt); setHint(''); input.current?.focus();
+    changeDraft(prompt); setHint(''); input.current?.focus();
   }
   const visible = pending && !pending.tool ? [...data.chat, pending] : data.chat;
   return <SafeAreaView edges={['top']} style={s.screen}>
@@ -143,7 +149,7 @@ export default function ChatScreen({ navigation }) {
           <Text style={s.label}>{item.role === 'user' ? 'Du' : item.agent || 'KI-Assistent'}{item.status ? ' · ' + item.status : ''}</Text>
           <Body>{item.content}</Body>
           {item.destination ? <ActionButton secondary title={item.destination + ' öffnen'} style={s.destination}
-            onPress={() => navigation.navigate(item.destination)}/> : null}
+            onPress={() => item.destination === 'GitHub' ? open('GitHub') : navigation.navigate(item.destination)}/> : null}
         </View>)}
         {workspace ? <Card style={s.preview}>
           <Text accessibilityRole="header" style={styles.itemTitle}>{workspace.title}</Text>
@@ -181,7 +187,8 @@ export default function ChatScreen({ navigation }) {
         <View style={s.composeRow}>
           <TextInput ref={input} accessibilityLabel="Nachricht an die AgentZentrale" style={[styles.input,s.input]}
             placeholder="Nachricht schreiben …" placeholderTextColor={T.muted} multiline maxLength={4000}
-            value={text} onChangeText={value => {setText(value); if (hint) setHint('');}}/>
+            returnKeyType="send" submitBehavior="blurAndSubmit" onSubmitEditing={send}
+            value={text} onChangeText={value => {changeDraft(value); if (hint) setHint('');}}/>
           <Pressable accessibilityRole="button" accessibilityLabel="Nachricht senden"
             accessibilityState={{disabled:!text.trim() || !!pending}} disabled={!text.trim() || !!pending}
             onPress={send} style={[s.send, (!text.trim() || pending) && s.disabled]}>

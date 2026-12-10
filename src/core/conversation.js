@@ -1,5 +1,6 @@
 import { AGENTS, prepareCommand } from './engine.js';
 import { qs } from '../api/client.js';
+import { quickFact } from './quick-facts.js';
 import { localWorkspaceIntent } from './local-workspace.js';
 
 export const suggestions = Object.freeze([
@@ -11,17 +12,20 @@ export const suggestions = Object.freeze([
   { label: 'Recherche', prompt: 'Recherchiere: ' },
 ]);
 
-export function routeConversation(input, connected) {
+export function routeConversation(input, connected, chat = []) {
   const message = typeof input === 'string' ? input.trim() : '';
   if (!message) return { action: 'ignore' };
   if (message.length > 4000) return { action: 'hint', message: 'Die Nachricht darf höchstens 4.000 Zeichen haben.' };
+  const fact = quickFact(message, chat);
+  if (fact) return fact;
   const workspace = localWorkspaceIntent(message);
   if (workspace) return { action:'workspace', ...workspace };
   if (/^(?:fähigkeiten(?: prüfen)?|was kannst du)\s*[?!.]?$/iu.test(message)) {
     return { action: 'tool', tool: 'capabilities', message, connected: Boolean(connected) };
   }
-  if (/^(?:github[ -]datei|datei lesen)(?:\s|:|$)/iu.test(message)) {
-    const source = /^(?:github[ -]datei|datei lesen)\s*:\s*([a-z\d][a-z\d._-]{0,99})\/([a-z\d][a-z\d._-]{0,99})[ \t]+(.+)$/iu.exec(message);
+  const naturalFile = /^(?:lies|öffne|zeig(?:e)?)\s+(?:mir\s+)?(?:auf\s+)?github(?:\s+datei)?\s*:?\s+([a-z\d][a-z\d._-]{0,99})\/([a-z\d][a-z\d._-]{0,99})[ \t]+(.+)$/iu.exec(message);
+  if (naturalFile || /^(?:github[ -]datei|datei lesen)(?:\s|:|$)/iu.test(message)) {
+    const source = naturalFile || /^(?:github[ -]datei|datei lesen)\s*:\s*([a-z\d][a-z\d._-]{0,99})\/([a-z\d][a-z\d._-]{0,99})[ \t]+(.+)$/iu.exec(message);
     if (!source || !gitPath(source[3])) {
       return { action: 'hint', message: 'Format: GitHub-Datei: Konto/Repository Pfad/zur/Datei.md' };
     }
@@ -34,6 +38,10 @@ export function routeConversation(input, connected) {
     }
     if (!connected) return { action: 'hint', message: 'Zum Lesen einer GitHub-Datei zuerst den Server in den Einstellungen verbinden.' };
     return { action: 'tool', tool: 'github-file', message, owner, repo, path };
+  }
+  if (/^(?:(?:schau(?:e)?|sieh|such(?:e)?|prüf(?:e)?|zeig(?:e)?|öffne|lies)\b[^\n]{0,220}\bgithub\b|github[?!. ]*)/iu.test(message)) {
+    return { action:'github-guide', message,
+      answer:'Welches Repository und welche Datei soll ich auf GitHub prüfen? Zum Beispiel: „Lies auf GitHub dmpcgold-rgb/AgentZentrale README.md“. Du kannst auch im GitHub-Agenten ein Repository auswählen.' };
   }
   const recognition = prepareCommand(message.slice(0, 1000));
   if (recognition.kind !== 'unsupported') {

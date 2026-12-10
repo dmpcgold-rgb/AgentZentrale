@@ -147,3 +147,42 @@ test('chat tools reach the real gateway routes; GitHub gatekeeper remains author
   await assert.rejects(readGithubPreview(denied, request), /403/);
   assert.deepEqual(calls, [{url:'https://api.github.com/repos/dmpcgold-rgb/Test/contents/README.md',method:'GET',body:undefined}]);
 });
+
+test('ambiguous GitHub directions ask for a target while bounded natural reads use the real tool', () => {
+  for (const connected of [false,true]) {
+    const turn = routeConversation('Schau mal github nach', connected);
+    assert.equal(turn.action, 'github-guide');
+    assert.match(turn.answer, /Repository und welche Datei/);
+  }
+  const input = 'Lies auf GitHub dmpcgold-rgb/AgentZentrale README.md';
+  assert.deepEqual(routeConversation(input, true), {
+    action:'tool', tool:'github-file', message:input, owner:'dmpcgold-rgb', repo:'AgentZentrale', path:'README.md',
+  });
+  assert.equal(routeConversation(input,false).action,'hint');
+  assert.equal(routeConversation('Lies auf GitHub dmpcgold-rgb/AgentZentrale .env',true).action,'hint');
+  assert.equal(routeConversation('Lies auf GitHub anderer/Fremd README.md',true).action,'hint');
+  assert.equal(routeConversation('Ändere auf GitHub die README',true).action,'remote');
+  const state = updateState(initialState(), {type:'CHAT_MESSAGE',id:'guide',role:'assistant',content:'Ziel?',scope:'local',agent:'GitHub',destination:'GitHub'});
+  assert.equal(migrateStoredState(state).chat[0].destination,'GitHub');
+  assert.deepEqual(remoteHistory(state.chat), []);
+});
+
+test('NASA reference facts do not use the generative model or invent topic continuity', () => {
+  const fact = routeConversation('Wie groß ist der Mond?',false);
+  assert.equal(fact.action,'fact');
+  assert.match(fact.answer,/3\.475 km/);
+  const recent = [{role:'assistant',scope:'local',agent:fact.agent}];
+  assert.match(routeConversation('Die Erde', true, recent).answer,/12\.742 km/);
+  assert.match(routeConversation('Sonne', true, recent).answer,/1,4 Millionen km/);
+  assert.equal(routeConversation('Erde', true, [...recent, {role:'assistant',scope:'remote'}]).action,'remote');
+  assert.equal(routeConversation('Ist auf dem Mond Leben?',true,recent).action,'remote');
+});
+
+test('the composer connects Android send and on-screen tap to one guarded sender', async () => {
+  const {readFile} = await import('node:fs/promises');
+  const jsx = await readFile(new URL('../src/screens/ChatScreen.js', import.meta.url), 'utf8');
+  assert.match(jsx, /returnKeyType="send" submitBehavior="blurAndSubmit" onSubmitEditing=\{send\}/);
+  assert.match(jsx, /onPress=\{send\}/);
+  assert.match(jsx, /routeConversation\(draft\.current, connected, data\.chat\)/);
+  assert.match(jsx, /changeDraft\(''\);/);
+});

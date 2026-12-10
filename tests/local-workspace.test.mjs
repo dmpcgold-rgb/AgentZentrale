@@ -20,7 +20,7 @@ test('natural German workspace commands never go to the gateway', () => {
     assert.equal(routeConversation(q,true).action,'workspace',q);
     assert.deepEqual(routeConversation(q,false),routeConversation(q,true),q);
   }
-  assert.equal(routeConversation('Wie groß ist der Mond?',true).action,'remote');
+  assert.equal(routeConversation('Wer hat die Dampfmaschine erfunden?',true).action,'remote');
   assert.equal(routeConversation('Aufgabe: Licht reparieren',true).action,'local');
   assert.equal(routeConversation('Notiz: Licht reparieren',true).action,'local');
   assert.equal(routeConversation('E-Mail: Wichtige Änderung',true).action,'local');

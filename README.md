@@ -157,3 +157,8 @@ Die Browser-Suche ist unabhängig vom echten Buchungsadapter. Sie öffnet die of
 - **„Was habe ich zu Wien notiert?“** findet passende Notizen ausschließlich auf dem Gerät. Die Treffer werden nicht in den KI-Verlauf kopiert.
 - **„Markiere Rechnung prüfen als erledigt“** schlägt passende Aufgaben vor. Erst ein Tipp auf die konkrete Aufgabe ändert ihren Status. Mit **„Wieder öffnen: Rechnung prüfen“** geht es auch zurück.
 - Es braucht keinen neuen Server, keine zusätzlichen Berechtigungen und keine kostenpflichtige Schnittstelle. Buchungswege bleiben unverändert.
+
+### Chat in 1.6.3
+- Die Eingabetaste sendet dieselbe Nachricht wie der Pfeil. Leere Eingaben werden ignoriert; ein angenommener Entwurf wird vor der Ausführung verbraucht.
+- „Schau mal GitHub nach“ fragt nach Repository und Datei und bietet den GitHub-Agenten an. „Lies auf GitHub dmpcgold-rgb/AgentZentrale README.md“ nutzt direkt den bisherigen Leseweg. Ohne passende Freigabe am Gateway gibt es keine Dateivorschau. Es gibt keine automatische Änderung an GitHub.
+- Für Durchmesser von Mond, Erde und Sonne (auch unmittelbar folgende Kurzfragen) verwendet der Chat gerundete Referenzwerte statt Modellantworten: [NASA Solarsystemdaten](https://science.nasa.gov/wp-content/uploads/2023/09/voyagescalemodelss.pdf#page=18), [NASA Mond-Datenblatt](https://science.nasa.gov/wp-content/uploads/2024/01/62217main-moon-lithograph.pdf#page=2), [NASA Sonnen-Fakten](https://science.nasa.gov/sun/facts/). Das ersetzt keine allgemeine Faktenprüfung.
