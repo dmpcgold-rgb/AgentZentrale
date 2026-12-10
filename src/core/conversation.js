@@ -1,5 +1,6 @@
 import { AGENTS, prepareCommand } from './engine.js';
 import { qs } from '../api/client.js';
+import { githubProjectIntent, allowedGithubOwner, isGitPath as gitPath, sensitiveGitPath as sensitivePath } from './github-projects.js';
 import { quickFact } from './quick-facts.js';
 import { localWorkspaceIntent } from './local-workspace.js';
 
@@ -8,7 +9,7 @@ export const suggestions = Object.freeze([
   { label: 'Aufgabe', prompt: 'Aufgabe: ' },
   { label: 'Notiz', prompt: 'Notiz: ' },
   { label: 'Fähigkeiten', prompt: 'Fähigkeiten prüfen' },
-  { label: 'GitHub-Datei', prompt: 'GitHub-Datei: ' },
+  { label: 'GitHub-Projekt', prompt: 'GitHub-Projekt: ' },
   { label: 'Recherche', prompt: 'Recherchiere: ' },
 ]);
 
@@ -30,7 +31,7 @@ export function routeConversation(input, connected, chat = []) {
       return { action: 'hint', message: 'Format: GitHub-Datei: Konto/Repository Pfad/zur/Datei.md' };
     }
     const [, owner, repo, path] = source;
-    if (!READ_OWNERS.has(owner.toLowerCase())) {
+    if (!allowedGithubOwner(owner)) {
       return { action: 'hint', message: 'Im Chat können nur Dateien aus deinen freigegebenen GitHub-Konten geprüft werden.' };
     }
     if (sensitivePath(path)) {
@@ -39,9 +40,11 @@ export function routeConversation(input, connected, chat = []) {
     if (!connected) return { action: 'hint', message: 'Zum Lesen einer GitHub-Datei zuerst den Server in den Einstellungen verbinden.' };
     return { action: 'tool', tool: 'github-file', message, owner, repo, path };
   }
+  const project = githubProjectIntent(message, connected);
+  if (project) return project;
   if (/^(?:(?:schau(?:e)?|sieh|such(?:e)?|prüf(?:e)?|zeig(?:e)?|öffne|lies)\b[^\n]{0,220}\bgithub\b|github[?!. ]*)/iu.test(message)) {
     return { action:'github-guide', message,
-      answer:'Welches Repository und welche Datei soll ich auf GitHub prüfen? Zum Beispiel: „Lies auf GitHub dmpcgold-rgb/AgentZentrale README.md“. Du kannst auch im GitHub-Agenten ein Repository auswählen.' };
+      answer:'Welches Projekt soll ich auf GitHub prüfen? Der Name reicht: „GitHub-Projekt: Gym Coach“. Mit „Zeig meine GitHub-Projekte“ siehst du die verfügbaren Projekte.' };
   }
   const recognition = prepareCommand(message.slice(0, 1000));
   if (recognition.kind !== 'unsupported') {
@@ -68,10 +71,6 @@ export function remoteHistory(chat) {
 
 
 
-const READ_OWNERS = new Set(['dmpcwien', 'dmpcgold-rgb']);
-const gitPath = value => value.length <= 300 && value.split('/').every(part =>
-  part.trim() && part.trim() !== '.' && part.trim() !== '..' && /^[a-z\d ._@()+-]+$/i.test(part));
-const sensitivePath = value => /(?:^|\/)(?:\.env(?:\..*)?|\.git|\.ssh|\.aws|id_(?:rsa|ed25519)|.*(?:credentials|secrets|token|keychain|keystore).*|.*\.(?:pem|p12|pfx|key|jks))(?=\/|$)/i.test(value);
 const PREVIEW_LENGTH = 3600;
 const LOCAL = 'Offline: Aufgaben und Notizen speichern und wiederfinden, Aufgaben im Chat abhaken. E-Mail- und Termintexte vorbereiten sowie eine Browsersuche öffnen; kein automatischer Versand und keine Kalenderbuchung.';
 
@@ -102,7 +101,7 @@ export async function inspectCapabilities(connected, request) {
 
 export async function readGithubPreview(turn, request) {
   if (turn?.tool !== 'github-file' || typeof turn.owner !== 'string' || typeof turn.repo !== 'string' ||
-      typeof turn.path !== 'string' || !READ_OWNERS.has(turn.owner.toLowerCase()) ||
+      typeof turn.path !== 'string' || !allowedGithubOwner(turn.owner) ||
       !/^[a-z\d][a-z\d._-]{0,99}$/i.test(turn.repo) || !gitPath(turn.path) || sensitivePath(turn.path)) {
     throw new Error('Ungültiger GitHub-Lesebefehl.');
   }

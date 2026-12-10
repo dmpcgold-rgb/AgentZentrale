@@ -152,7 +152,7 @@ test('ambiguous GitHub directions ask for a target while bounded natural reads u
   for (const connected of [false,true]) {
     const turn = routeConversation('Schau mal github nach', connected);
     assert.equal(turn.action, 'github-guide');
-    assert.match(turn.answer, /Repository und welche Datei/);
+    assert.match(turn.answer, /Welches Projekt/);
   }
   const input = 'Lies auf GitHub dmpcgold-rgb/AgentZentrale README.md';
   assert.deepEqual(routeConversation(input, true), {

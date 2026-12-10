@@ -6,6 +6,7 @@ import { useData } from '../store/DataContext';
 import { useRemote } from '../store/RemoteContext';
 import { inspectCapabilities, readGithubPreview, remoteHistory, routeConversation, suggestions } from '../core/conversation';
 import { T } from '../theme';
+import { browseGithubRoot, searchGithubProjects } from '../core/github-projects';
 import { inspectWorkspace } from '../core/local-workspace';
 import { ActionButton, Body, Card, Muted, styles } from '../components/Kit';
 
@@ -18,6 +19,7 @@ export default function ChatScreen({ navigation }) {
   const [hint, setHint] = useState('');
   const [menu, setMenu] = useState(false);
   const [filePreview, setFilePreview] = useState(null);
+  const [projectView, setProjectView] = useState(null);
   const [workspaceIntent, setWorkspaceIntent] = useState(null);
   const workspace = workspaceIntent ? inspectWorkspace(workspaceIntent,data) : null;
   const draft = useRef('');
@@ -35,6 +37,7 @@ export default function ChatScreen({ navigation }) {
     if (turn.action === 'hint') { setHint(turn.message); return; }
     setHint('');
     setFilePreview(null);
+    setProjectView(null);
     setWorkspaceIntent(null);
     changeDraft('');
     if (turn.action === 'fact' || turn.action === 'github-guide') {
@@ -56,31 +59,9 @@ export default function ChatScreen({ navigation }) {
       });
       return;
     }
+    if (turn.action === 'tool') return readTool(turn, true);
     busy.current = true;
-    setPending({id:uid(), role:'user', content:turn.message, tool: turn.action === 'tool',
-      activity: turn.tool === 'capabilities' ? 'Fähigkeiten werden geprüft …'
-        : turn.tool === 'github-file' ? 'GitHub-Datei wird gelesen …' : 'KI-Assistent antwortet …'});
-    if (turn.action === 'tool') {
-      // Both command and summary are local-scope: no provider output reaches the KI.
-      save('user', turn.message, 'local');
-      try {
-        if (turn.tool === 'capabilities') {
-          const result = await inspectCapabilities(turn.connected, request);
-          save('assistant', result.text, 'local', {
-            agent:'Fähigkeiten', status: result.verified ? 'Gateway geprüft' : 'Lokaler Status',
-          });
-        } else if (turn.tool === 'github-file') {
-          const result = await readGithubPreview(turn, request);
-          setFilePreview(result);
-          save('assistant', 'Datei gelesen: ' + result.name + ' · Stand ' + result.sha + '. Die Vorschau wird nicht gespeichert und nicht an die KI gesendet.',
-            'local', {agent:'GitHub', status:'Gelesen'});
-        }
-      } catch {
-        save('assistant', 'Datei nicht gelesen. Prüfe, ob der Server erreichbar, der Pfad korrekt und das Konto freigegeben ist.',
-          'local', {agent:'GitHub', status:'Nicht abgeschlossen'});
-      } finally { busy.current = false; setPending(null); }
-      return;
-    }
+    setPending({id:uid(), role:'user', content:turn.message, tool:false, activity:'KI-Assistent antwortet …'});
     try {
       const result = await request('/chat', {
         method:'POST', body:{message:turn.message, history:remoteHistory(data.chat)},
@@ -94,6 +75,35 @@ export default function ChatScreen({ navigation }) {
         {agent:'KI-Assistent', status:'Nicht abgeschlossen'});
     } finally { busy.current = false; setPending(null); }
   }
+  async function readTool(turn, logInput = false) {
+    if (busy.current) return;
+    busy.current = true;
+    setPending({id:uid(), tool:true,
+      activity: turn.tool === 'capabilities' ? 'Fähigkeiten werden geprüft …'
+        : turn.tool === 'github-file' ? 'GitHub-Datei wird gelesen …' : 'GitHub-Projekte werden geprüft …'});
+    // Both command and summary are local-scope: no provider output reaches the KI.
+    if (logInput) save('user', turn.message, 'local');
+    try {
+      if (turn.tool === 'capabilities') {
+        const result = await inspectCapabilities(turn.connected, request);
+        save('assistant', result.text, 'local', {
+          agent:'Fähigkeiten', status: result.verified ? 'Gateway geprüft' : 'Lokaler Status',
+        });
+      } else if (turn.tool === 'github-project' || turn.tool === 'github-root') {
+        const view = await (turn.tool === 'github-project' ? searchGithubProjects(turn, request) : browseGithubRoot(turn, request));
+        setProjectView(view);
+        setFilePreview(null);
+      } else if (turn.tool === 'github-file') {
+        const result = await readGithubPreview(turn, request);
+        setFilePreview(result);
+        save('assistant', 'Datei gelesen: ' + result.name + ' · Stand ' + result.sha + '. Die Vorschau wird nicht gespeichert und nicht an die KI gesendet.',
+          'local', {agent:'GitHub', status:'Gelesen'});
+      }
+    } catch {
+      save('assistant', turn.tool === 'github-file' ? 'Datei nicht gelesen. Prüfe Server, Dateipfad und Freigabe.' : 'GitHub-Projekt nicht abrufbar. Prüfe, ob der Server erreichbar und das Konto freigegeben ist.',
+        'local', {agent:'GitHub', status:'Nicht abgeschlossen'});
+    } finally { busy.current = false; setPending(null); }
+  }
   function changeTask(item) {
     if (!canSave) return;
     apply({type:'SET_TASK_DONE_FROM_CHAT', id:item.id, expectedTitle:item.text, expectedDone:item.expectedDone, done:item.done});
@@ -103,6 +113,7 @@ export default function ChatScreen({ navigation }) {
     if (busy.current) return;
     setMenu(false);
     setFilePreview(null);
+    setProjectView(null);
     setWorkspaceIntent(null);
     Alert.alert('Chatverlauf löschen?', 'Nur die Chatnachrichten werden gelöscht. Aufgaben, Notizen und Freigaben bleiben erhalten.', [
       {text:'Abbrechen', style:'cancel'},
@@ -170,6 +181,25 @@ export default function ChatScreen({ navigation }) {
           {workspace.count > workspace.entries.length ? <Muted>Die ersten {workspace.entries.length} von {workspace.count} Treffern.</Muted> : null}
           {workspace.destination ? <ActionButton title="Aufgaben öffnen" secondary onPress={() => navigation.navigate(workspace.destination)}/> : null}
           <ActionButton title="Ergebnis schließen" secondary onPress={() => setWorkspaceIntent(null)}/>
+        </Card> : null}
+        {projectView ? <Card style={s.preview}>
+          <Text accessibilityRole="header" style={styles.itemTitle}>{projectView.kind === 'root'
+            ? projectView.owner+'/'+projectView.repo : 'GitHub-Projekte'}</Text>
+          <Muted>Nur lesen · nichts wird an die KI weitergegeben</Muted>
+          {projectView.unavailable ? <Muted>Nicht alle freigegebenen Konten waren erreichbar.</Muted> : null}
+          {projectView.entries.length === 0 ? <Muted>{projectView.kind === 'root' ? 'Keine passenden Einträge im Hauptordner.' :
+            'Kein Treffer in den abrufbaren öffentlichen Projektlisten. Für ein privates Projekt kannst du Konto/Repository angeben.'}</Muted> : null}
+          {projectView.kind === 'projects' ? projectView.entries.map(item => <View key={item.owner+'/'+item.repo} style={s.workspaceEntry}>
+            <Text style={styles.itemTitle}>{item.repo}</Text>
+            <Muted>{item.owner}{item.branch ? ' · '+item.branch : ''}</Muted>
+            <ActionButton title="Dateien anzeigen" accessibilityLabel={'Dateien anzeigen: '+item.owner+'/'+item.repo} secondary disabled={!!pending}
+              onPress={() => readTool({tool:'github-root',owner:item.owner,repo:item.repo})}/>
+          </View>) : projectView.entries.map(item => item.type === 'dir'
+            ? <Muted key={item.name}>Ordner: {item.name}</Muted>
+            : <ActionButton key={item.name} title={item.name+' lesen'} secondary disabled={!!pending}
+              onPress={() => readTool({tool:'github-file',owner:projectView.owner,repo:projectView.repo,path:item.name})}/>)}
+          {projectView.total > projectView.entries.length ? <Muted>Zeigt {projectView.entries.length} von {projectView.total} Einträgen.</Muted> : null}
+          <ActionButton title="GitHub-Ergebnis schließen" secondary disabled={!!pending} onPress={() => setProjectView(null)}/>
         </Card> : null}
         {filePreview ? <Card style={s.preview}>
           <Text style={s.label}>GitHub · Dateivorschau (nur lesen)</Text>
