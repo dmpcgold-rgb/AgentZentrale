@@ -86,7 +86,7 @@ if ! timeout 125 nice -n 10 tar --format=pax --numeric-owner --xattrs --acls --o
   --exclude='etc/agentzentrale/backup-passphrase' \
   --exclude='opt/agentzentrale/security/backups' \
   --exclude='opt/agentzentrale/westbahn-stable/auto_book.lock' \
-  --no-wildcards --exclude-from="$tmp/sqlite-excludes" --wildcards \
+  --anchored --no-wildcards --exclude-from="$tmp/sqlite-excludes" --no-anchored --wildcards \
   --exclude='*/SingletonSocket' --exclude='*/SingletonLock' --exclude='*/SingletonCookie' \
   --exclude='*/Cache' --exclude='*/Code Cache' --exclude='*/GPUCache' \
   -C / -cf - "${D#/}" "${N#/}" "${A#/}" "${V#/}" etc -C "$tmp" checkpoint 2>"$tmp/tar.err" |
@@ -98,7 +98,7 @@ fi
 flock -u 9
 timeout 90 gpg --batch --no-options --pinentry-mode loopback --passphrase-file "$P" --decrypt "$tmp/$name" 2>/dev/null | tar -tzf - >"$tmp/list" || die 'encrypted archive read-back failed'
 for f in "checkpoint/sqlite-restore/${V#/}/database.sqlite" "${W#/}/confirmed_reservations.json" "${W#/}/booking_config.json" "${A#/}/"; do
- grep -qxF "$f" "$tmp/list" || die 'expected restore member missing'
+ grep -qxF "$f" "$tmp/list" || die 'expected restore member missing: $f'
 done
 if grep -qxF 'etc/agentzentrale/backup-passphrase' "$tmp/list"; then die 'password exclusion failed'; fi
 (cd "$tmp"; sha256sum "$name" >"$name.sha256"; sha256sum -c "$name.sha256" >/dev/null)
