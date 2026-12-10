@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Keyboard, KeyboardAvoidingView, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useData } from '../store/DataContext';
@@ -7,6 +7,7 @@ import { useRemote } from '../store/RemoteContext';
 import { inspectCapabilities, readGithubPreview, remoteHistory, routeConversation, suggestions } from '../core/conversation';
 import { T } from '../theme';
 import { browseGithubRoot, searchGithubProjects } from '../core/github-projects';
+import { fetchStockClose, formatStockClose, STOCK_SOURCE } from '../core/stock-quote';
 import { inspectWorkspace } from '../core/local-workspace';
 import { ActionButton, Body, Card, Muted, styles } from '../components/Kit';
 
@@ -24,6 +25,26 @@ export default function ChatScreen({ navigation }) {
   const workspace = workspaceIntent ? inspectWorkspace(workspaceIntent,data) : null;
   const draft = useRef('');
   const busy = useRef(false), list = useRef(null), input = useRef(null);
+  const anchorFrame = useRef(null);
+  function showLatest() {
+    if (anchorFrame.current !== null) cancelAnimationFrame(anchorFrame.current);
+    anchorFrame.current = requestAnimationFrame(() => {
+      anchorFrame.current = null;
+      list.current?.scrollToEnd({animated:false});
+    });
+  }
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () => {
+      if (input.current?.isFocused()) showLatest();
+    });
+    const hide = Keyboard.addListener('keyboardDidHide', () => {
+      if (navigation.isFocused() && input.current?.isFocused()) showLatest();
+    });
+    return () => {
+      show.remove(); hide.remove();
+      if (anchorFrame.current !== null) cancelAnimationFrame(anchorFrame.current);
+    };
+  },[navigation]);
   const open = name => navigation.getParent()?.navigate(name);
   const approvals = data.approvals.filter(item => item.status === 'pending').length;
   function save(role, content, scope, extra = {}) {
@@ -45,6 +66,25 @@ export default function ChatScreen({ navigation }) {
     setProjectView(null);
     setWorkspaceIntent(null);
     changeDraft('');
+    if (turn.action === 'stock-guide') {
+      save('user',turn.message,'local');
+      save('assistant',turn.answer,'local',{agent:'Markt-Agent',status:turn.status});
+      return;
+    }
+    if (turn.action === 'stock-quote') {
+      busy.current=true;
+      save('user',turn.message,'local');
+      setPending({id:uid(),tool:true,activity:'NVIDIA-Kurs wird bei der Wiener Börse abgerufen …'});
+      try {
+        const value=await fetchStockClose();
+        save('assistant',formatStockClose(value),'local',
+          {agent:'Markt-Agent',status:'Schlusskurs',destination:'Aktienkurs'});
+      } catch {
+        save('assistant','Der NVIDIA-Schlusskurs war bei der Wiener Börse gerade nicht verlässlich abrufbar. Ich zeige deshalb keine Schätzung.','local',
+          {agent:'Markt-Agent',status:'Kurs nicht verfügbar',destination:'Aktienkurs'});
+      } finally { busy.current=false; setPending(null); }
+      return;
+    }
     if (turn.action === 'fact' || turn.action === 'github-guide') {
       save('user', turn.message, 'local');
       save('assistant', turn.answer, 'local', turn.action === 'fact' ? {agent:turn.agent}
@@ -154,7 +194,8 @@ export default function ChatScreen({ navigation }) {
         <Ionicons name="chevron-forward" color={T.muted} size={17}/>
       </Pressable> : null}
       <ScrollView ref={list} contentContainerStyle={s.list} keyboardShouldPersistTaps="handled"
-        onContentSizeChange={() => list.current?.scrollToEnd({animated:false})}>
+        onLayout={() => { if (input.current?.isFocused()) showLatest(); }}
+        onContentSizeChange={showLatest}>
         {visible.length === 0 && !workspace ? <View style={s.empty}>
           <Text accessibilityRole="header" style={styles.heading}>Was soll ich für dich tun?</Text>
           <Muted>Aufgaben und Notizen bleiben auf diesem Gerät. Entwürfe mit Außenwirkung landen zuerst unter Freigaben.</Muted>
@@ -164,8 +205,11 @@ export default function ChatScreen({ navigation }) {
         </View> : visible.map(item => <View key={item.id} style={[s.bubble, item.role === 'user' ? s.mine : s.theirs]}>
           <Text style={s.label}>{item.role === 'user' ? 'Du' : item.agent || 'KI-Assistent'}{item.status ? ' · ' + item.status : ''}</Text>
           <Body>{item.content}</Body>
-          {item.destination ? <ActionButton secondary title={item.destination + ' öffnen'} style={s.destination}
-            onPress={() => item.destination === 'GitHub' ? open('GitHub') : navigation.navigate(item.destination)}/> : null}
+          {item.destination ? <ActionButton secondary title={item.destination === 'Aktienkurs'
+            ? 'Wiener Börse öffnen' : item.destination + ' öffnen'} style={s.destination}
+            onPress={() => item.destination === 'Aktienkurs'
+              ? Linking.openURL(STOCK_SOURCE).catch(() => setHint('Die Kursseite konnte nicht geöffnet werden.'))
+              : item.destination === 'GitHub' ? open('GitHub') : navigation.navigate(item.destination)}/> : null}
         </View>)}
         {workspace ? <Card style={s.preview}>
           <Text accessibilityRole="header" style={styles.itemTitle}>{workspace.title}</Text>
@@ -222,7 +266,7 @@ export default function ChatScreen({ navigation }) {
         <View style={s.composeRow}>
           <TextInput ref={input} accessibilityLabel="Nachricht an die AgentZentrale" style={[styles.input,s.input]}
             placeholder="Nachricht schreiben …" placeholderTextColor={T.muted} multiline maxLength={4000}
-            returnKeyType="send" submitBehavior="blurAndSubmit" onSubmitEditing={send}
+            returnKeyType="send" submitBehavior="blurAndSubmit" onSubmitEditing={send} onFocus={showLatest}
             value={text} onChangeText={value => {changeDraft(value); if (hint) setHint('');}}/>
           <Pressable accessibilityRole="button" accessibilityLabel="Nachricht senden"
             accessibilityState={{disabled:!text.trim() || !!pending}} disabled={!text.trim() || !!pending}

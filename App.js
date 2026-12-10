@@ -3,7 +3,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { NavigationContainer, DarkTheme } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { DataProvider } from './src/store/DataContext';
 import { RemoteProvider } from './src/store/RemoteContext';
@@ -25,13 +25,15 @@ const icons = { Zentrale: 'ellipsis-horizontal-outline', KI: 'chatbubbles-outlin
 const appTheme = { ...DarkTheme, colors: { ...DarkTheme.colors, background: T.bg, card: T.surface, text: T.text, border: T.line, primary: T.accent } };
 
 function Tabs() {
+  const { bottom } = useSafeAreaInsets();
+  const bottomPadding = Math.max(10, bottom);
   return <Tab.Navigator initialRouteName="KI" screenOptions={({ route }) => ({
     headerShown: false,
     tabBarActiveTintColor: T.accent,
     tabBarInactiveTintColor: T.muted,
     tabBarLabelStyle: { fontSize: 11, fontWeight: '700' },
     tabBarItemStyle: { minHeight: 52 },
-    tabBarStyle: { backgroundColor: T.surface, borderTopColor: T.line, height: 70, paddingTop: 8, paddingBottom: 10 },
+    tabBarStyle: { backgroundColor: T.surface, borderTopColor: T.line, height: 60 + bottomPadding, paddingTop: 8, paddingBottom: bottomPadding },
     tabBarIcon: ({ color, size }) => <Ionicons name={icons[route.name]} size={size} color={color} />
   })}>
     <Tab.Screen name="KI" component={ChatScreen} options={{ title: 'Chat', tabBarHideOnKeyboard: true }} />

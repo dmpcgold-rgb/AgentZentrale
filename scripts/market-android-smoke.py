@@ -1,4 +1,4 @@
-"""Verify signed 1.6.5 → 1.6.6, real IME geometry and market navigation."""
+"""Verify signed 1.6.6 → 1.6.7, real IME geometry and market navigation."""
 import re
 import subprocess as sp
 import time
@@ -125,13 +125,14 @@ def assert_above_ime(draft_text, closed_layout):
     return edit
 
 
-def keyboard_regression():
+def keyboard_regression(tail_marker):
     probe = "Aufgabe: Tastatur Regression"
     wait_ime(False)
     closed = layout()
     x, y = label("Chat-Eingabefeld", edit=True)
     adb("shell", "input", "tap", str(x), str(y))
     assert_above_ime(None, closed)
+    label(tail_marker, seek_recent=False)
     type_text(probe)
     assert_above_ime(probe, closed)
     adb("shell", "input", "keyevent", "4")
@@ -141,6 +142,7 @@ def keyboard_regression():
     x, y = label("Chat-Eingabefeld", edit=True)
     adb("shell", "input", "tap", str(x), str(y))
     assert_above_ime(probe, closed)
+    label(tail_marker, seek_recent=False)
     adb("shell", "input", "keyevent", "KEYCODE_ENTER")
     label("Aufgaben-Agent · Gespeichert")
     wait_ime(False)
@@ -148,17 +150,25 @@ def keyboard_regression():
 
 
 adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.5-release.apk")
+assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.6-release.apk")
 before = uid()
 launch()
 chat("Aufgabe: Markt Regression", use_enter=False)
 label("Aufgaben-Agent · Gespeichert")
 time.sleep(1)
 adb("shell", "am", "force-stop", PKG)
-assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.6-release.apk")
+assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.7-release.apk")
 assert before == uid()
 launch()
-keyboard_regression()
+for index in range(7):
+    chat(f"Aufgabe: Verlauf Test {index}")
+    label(f"Aufgabe: Verlauf Test {index}", seek_recent=False)
+keyboard_regression("Aufgabe: Verlauf Test 6")
+chat("Sag mir Aktien Kurs")
+label("Markt-Agent · Aktie gesucht")
+chat("Nividia")
+label("Wiener Börse öffnen")
+print("PASS: newest chat bubble remains visible with IME; casual stock question and NVIDIA follow-up use stock tool.")
 chat("Was steht an?")
 label("Offene Aufgaben")
 label("Markt Regression")

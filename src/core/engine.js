@@ -108,7 +108,7 @@ export function updateState(state, event) {
       if (entry.role === 'assistant') {
         if (typeof event.agent === 'string') entry.agent = event.agent.slice(0, 60);
         if (typeof event.status === 'string') entry.status = event.status.slice(0, 40);
-        if (['Aufgaben', 'Freigaben', 'GitHub'].includes(event.destination)) entry.destination = event.destination;
+        if (['Aufgaben', 'Freigaben', 'GitHub', 'Aktienkurs'].includes(event.destination)) entry.destination = event.destination;
       }
       return { ...state, chat: [...state.chat, entry].slice(-40) };
     }

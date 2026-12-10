@@ -1,6 +1,7 @@
 import { AGENTS, prepareCommand } from './engine.js';
 import { qs } from '../api/client.js';
 import { githubProjectIntent, allowedGithubOwner, isGitPath as gitPath, sensitiveGitPath as sensitivePath } from './github-projects.js';
+import { stockQuoteIntent } from './stock-quote.js';
 import { quickFact } from './quick-facts.js';
 import { localWorkspaceIntent } from './local-workspace.js';
 
@@ -23,6 +24,8 @@ export function routeConversation(input, connected, chat = []) {
   const news = /^(?:(?:zeig(?:e)?(?: mir)?|öffne)\s+(?:die\s+)?)?(?:weltnachrichten|was gibt es neues (?:auf der welt|weltweit))[?!. ]*$/iu.test(message);
   if(news||/^(?:(?:zeig(?:e)?(?: mir)?|öffne)\s+(?:den\s+)?)?(?:marktüberblick|markt-agent|markt und welt|aktientrends|wie stehen die märkte)[?!. ]*$/iu.test(message))
     return {action:'market',message,view:news?'news':'market'};
+  const stock = stockQuoteIntent(message, chat);
+  if (stock) return stock;
   const fact = quickFact(message, chat);
   if (fact) return fact;
   const workspace = localWorkspaceIntent(message);
