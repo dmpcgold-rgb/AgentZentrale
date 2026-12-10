@@ -1,0 +1,183 @@
+name: AgentZentrale guarded private chat activation
+on:
+  push:
+    branches: [ops/agentzentrale-local-ai-20261210]
+    paths: ['.github/workflows/agentzentrale-local-ai-activate.yml']
+permissions:
+  contents: read
+concurrency:
+  group: oracle-agentzentrale-deploy
+  cancel-in-progress: false
+jobs:
+  read-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - name: Read and encrypt health signals
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+            echo "Configured SSH access not available"; exit 1
+          fi
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+          ssh-keygen -y -f "$tmp/key" </dev/null >/dev/null 2>&1 || { echo "Configured SSH key not usable"; exit 1; }
+          if ! timeout 320 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -s' > "$tmp/report" 2> "$tmp/err" <<'REMOTE'
+          bash -s <<'CHECK_END' || true
+          set -Eeuo pipefail
+          umask 077
+          prod=agentzentrale-agentzentrale-1
+          root=/var/lib/agentzentrale-local-ai
+          image='ghcr.io/ggml-org/llama.cpp@sha256:a43fd2e2f8bb0caf7cf5ba80cbd017e4ba350ee72cfa91dcde8777b6950b444b'
+          before=3c0b5e65f9f5223bd2e2d044e70fccd1ce46f2d7649089f98c072b1127114c53
+          after=fee49f5bdd835d9f422ab12d7132b7d1e4cc4328c9929a6e9bad1cf7772c8a67
+          modelhash=9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
+          sourcefile="$root/gateway-preview.mjs"
+          modelpath="$root/Qwen3-0.6B-Q8_0.gguf"
+          net=agentzentrale-local-ai-private
+          model=agentzentrale-ai
+          check() { test -f "$2" && printf '%s  %s\n' "$1" "$2" | sha256sum --status -c; }
+          idle() {
+           for unit in westbahn-booking.service agentzentrale-control.service agentzentrale-backup.service; do
+            if systemctl is-active --quiet "$unit"; then return 1; fi
+           done
+           local processes
+           processes=$(docker top "$prod") || return 1
+           ! printf '%s\n' "$processes" | grep -Eq '[ /](checkout_[0-9]+\.py|worker\.py|chromium)( |$)'
+          }
+          fail() { printf '%s\n' "$1"; exit 1; }
+          [[ "$(id -u)" -eq 0 ]] || fail ROLLOUT_ROOT_REQUIRED
+          exec 9>/run/lock/agentzentrale-local-ai-rollout.lock
+          flock -n 9 || fail ROLLOUT_IN_PROGRESS
+          [[ "$(docker inspect -f '{{.State.Health.Status}}' "$prod")" == healthy ]] || fail ROLLOUT_GATEWAY_NOT_HEALTHY
+          [[ "$(docker inspect -f '{{.Image}}' "$prod")" == 'sha256:276a7f8d3da706aa63410512b820f7c926c563c968ebc358eaa078d7d1fb0f2e' ]] || fail ROLLOUT_RUNTIME_CHANGED
+          idle || fail ROLLOUT_LIVE_JOB_ACTIVE
+          for timer in westbahn-booking.timer agentzentrale-control.timer agentzentrale-backup.timer; do
+           val="$(systemctl show -p NextElapseUSecRealtime --value "$timer")"
+           [[ -n "$val" && "$val" != n/a ]] || fail ROLLOUT_TIMER_TIME_UNKNOWN
+           next="$(date -d "$val" +%s)" || fail ROLLOUT_TIMER_TIME_UNKNOWN
+           (( next - $(date +%s) >= 210 )) || fail ROLLOUT_TIMER_NEAR
+          done
+          awk '/MemAvailable:/{exit !($2 >= 2200000)}' /proc/meminfo || fail ROLLOUT_LOW_RAM
+          [[ "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/server/data"}}{{.Type}}{{end}}{{end}}' "$prod")" == volume ]] || fail ROLLOUT_DATA_NOT_PERSISTENT
+          mount="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/server/index.mjs"}}{{.Type}} {{.Source}}{{end}}{{end}}' "$prod")"
+          [[ "$mount" == 'bind '* ]] || fail ROLLOUT_ENTRYPOINT_NOT_BOUND
+          target="${mount#bind }"
+          [[ "$target" == /opt/agentzentrale-n8n/backend-release/index.mjs && ! -L "$target" ]] || fail ROLLOUT_ENTRYPOINT_PATH_UNKNOWN
+          check "$before" "$target" || fail ROLLOUT_ENTRYPOINT_CHANGED
+          check "$after" "$sourcefile" || fail ROLLOUT_PREVIEW_MISSING
+          check "$modelhash" "$modelpath" || fail ROLLOUT_MODEL_MISSING
+          ! docker network inspect "$net" >/dev/null 2>&1 || fail ROLLOUT_AI_NETWORK_ALREADY_EXISTS
+          ! docker container inspect "$model" >/dev/null 2>&1 || fail ROLLOUT_AI_CONTAINER_ALREADY_EXISTS
+          docker image inspect "$image" >/dev/null || fail ROLLOUT_AI_IMAGE_NOT_CACHED
+          stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+          rollback="$root/rollback-$stamp"
+          install -d -m 700 "$rollback"
+          cp -a -- "$target" "$rollback/index.mjs"
+          check "$before" "$rollback/index.mjs" || fail ROLLOUT_ROLLBACK_CHECKSUM_FAILED
+          patched=no
+          added=no
+          complete=no
+          cleanup() {
+           rc=$?
+           trap - EXIT
+           if [[ "$complete" == yes ]]; then exit "$rc"; fi
+           if [[ "$patched" == yes ]]; then
+            cat "$rollback/index.mjs" > "$target"
+            if check "$before" "$target" && docker restart -t 12 "$prod" >/dev/null 2>&1; then
+             echo ROLLOUT_RESTORED_PREVIOUS_ENTRYPOINT
+            else
+             echo ROLLOUT_ROLLBACK_NEEDS_MANUAL_CHECK
+            fi
+           fi
+           if [[ "$added" == yes ]]; then
+            docker network disconnect "$net" "$prod" >/dev/null 2>&1 || true
+            docker rm -fv "$model" >/dev/null 2>&1 || true
+            docker network rm "$net" >/dev/null 2>&1 || true
+           fi
+           exit "$rc"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM HUP
+          docker network create --internal "$net" >/dev/null
+          added=yes
+          docker run -d --name "$model" --restart unless-stopped --network "$net" --network-alias agentzentrale-ai --read-only --tmpfs /tmp:rw,noexec,nosuid,size=32m --user 10001:10001 --security-opt no-new-privileges --cap-drop ALL --memory 1400m --memory-swap 1400m --pids-limit 64 --cpus .60 --mount "type=bind,src=$modelpath,dst=/model.gguf,readonly" "$image" --model /model.gguf --alias qwen3-0.6b --host 0.0.0.0 --port 8080 --threads 1 --threads-batch 1 --parallel 1 --ctx-size 2048 --n-predict 112 --jinja > "$rollback/model.id"
+          ready=no
+          for i in {1..30}; do
+           pid="$(docker inspect -f '{{.State.Pid}}' "$model")"
+           if [[ "$pid" -gt 1 ]] && nsenter --target "$pid" --net curl -fsS --noproxy '*' --max-time 2 http://127.0.0.1:8080/health >/dev/null; then ready=yes; break; fi
+           sleep 1
+          done
+          [[ "$ready" == yes ]] || fail ROLLOUT_MODEL_DID_NOT_START
+          idle || fail ROLLOUT_LIVE_JOB_BECAME_ACTIVE
+          docker network connect "$net" "$prod"
+          docker exec "$prod" node -e 'fetch("http://agentzentrale-ai:8080/health",{signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))' || fail ROLLOUT_PRIVATE_NETWORK_FAILED
+          idle || fail ROLLOUT_LIVE_JOB_BECAME_ACTIVE
+          # Keep the existing single-file bind mount and inode. Do not recreate the
+          # container, change its private runtime mounts, or replace its data volume.
+          patched=yes
+          cat "$sourcefile" > "$target"
+          check "$after" "$target" || fail ROLLOUT_ENTRYPOINT_WRITE_FAILED
+          docker exec "$prod" node --check /app/server/index.mjs || fail ROLLOUT_SYNTAX_CHECK_FAILED
+          docker restart -t 12 "$prod" >/dev/null
+          for i in {1..40}; do
+           if [[ "$(docker inspect -f '{{.State.Health.Status}}' "$prod")" == healthy ]]; then break; fi
+           sleep 2
+          done
+          [[ "$(docker inspect -f '{{.State.Health.Status}}' "$prod")" == healthy ]] || fail ROLLOUT_PRODUCTION_NOT_HEALTHY
+          docker exec -i "$prod" node --input-type=module - <<'JS'
+          const base="http://127.0.0.1:8787";
+          const unauth=await fetch(base+"/health");
+          if(unauth.status!==401)process.exit(1);
+          const key=process.env.AGENTZENTRALE_ACCESS_TOKEN;
+          if(typeof key!=="string"||key.length<24)process.exit(1);
+          const headers={Authorization:"Bearer "+key,"Content-Type":"application/json"};
+          const options={headers,signal:AbortSignal.timeout(45000)};
+          const health=await fetch(base+"/health",options);
+          if(!health.ok){process.exit(1);}
+          const status=await health.json();
+          if(!(status.online&&status.aiEnabled&&status.aiProvider==="local"))process.exit(1);
+          const response=await fetch(base+"/chat",{...options,method:"POST",body:JSON.stringify({message:"Wie viel ist 2 plus 3? Nenne die Zahl.",history:[]})});
+          if(!response.ok)process.exit(1);
+          const result=await response.json();
+          if(result.provider!=="local"||typeof result.answer!=="string"||!/(^|\D)5(\D|$)/.test(result.answer))process.exit(1);
+          console.log("ROLLOUT_PROTECTED_HEALTH_AND_LOCAL_CHAT_PASS");
+          JS
+          [[ "$(docker inspect -f '{{.State.Health.Status}}' "$prod")" == healthy ]] || fail ROLLOUT_HEALTH_CHANGED
+          complete=yes
+          printf 'ROLLOUT_COMPLETE %s\n' "$stamp"
+          
+          CHECK_END
+          REMOTE
+          then
+            printf '%s\n' REMOTE_CHECK_FAILED > "$tmp/report"
+          fi
+          cat >"$tmp/pub.pem" <<'PUB'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAqPvOU6bfr4gMezOb5FDQ
+          6dNszuIEClDC8Y3yBWPRqxo6xqP8c6VkuQbjy8UiYpdpX6PPAQvrddqs/5V4qYT0
+          fid6u4PjuObSKAOBQ6/SKp67Ksh8wVvkpnpmNVydpsKZPIApAZ0nq5bGrscCFJL6
+          vfURHylKz0TnXSo1KpRa0bNoT//v7CEsoNjo3UwFTe/rFDmbosZ9cLaharYkyH3c
+          C38Ce5xn+kxE6uMnfv6TrvmpygldiYZVWak2+wve+RUm2rayq1zQ6oU1ocfGiPqm
+          /mxMc7NCn+Tcltrnk3gMOV+nC8CLsIBZk+htgSaHjC7fDPFbci3qKvZm5z1J6CdN
+          Hxbu0JdclAU65w/h9L06aR8WLLwVvuveDKVd7/e2ZSihIDAK7Eqvx9ZpnHGe3VNC
+          Sy/1KaX1Vw/bbmrpxrhBnazyuhff+OzgBVYyHzIlhXE+qktngt0/QFhfY6iK4lRj
+          B7/9UknyEem6V7wsjawqtkkJ9dqUQKZnvjBLaJorzXdDAgMBAAE=
+          -----END PUBLIC KEY-----
+          PUB
+          openssl rand -hex 32 > "$tmp/password"
+          openssl pkeyutl -encrypt -pubin -inkey "$tmp/pub.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -in "$tmp/password" -out "$tmp/envelope"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -pass file:"$tmp/password" -in "$tmp/report" -out "$tmp/encrypted"
+          echo "AUDIT_REPORT_KEY $(base64 -w0 "$tmp/envelope")"
+          echo "AUDIT_REPORT_BODY $(base64 -w0 "$tmp/encrypted")"
+          echo "Read-only monitoring run complete."
