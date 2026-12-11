@@ -1,0 +1,48 @@
+name: Trading Desk Oracle isolated private install
+on:
+  push:
+    branches: ['ops/trading-desk-oracle']
+    paths: ['.github/workflows/trading-desk-oracle-install.yml']
+permissions:
+  contents: read
+concurrency:
+  group: trading-desk-oracle
+  cancel-in-progress: false
+jobs:
+  verify-and-install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test worker and gateway authorization
+        run: |
+          bash -n ops/trading-desk-oracle-install.sh
+          node --test tests/trading-desk.test.mjs server/tests/trading-desk-monitor.test.mjs server/tests/trading-desk-sidecar.test.mjs
+      - name: Start isolated worker and verify private path
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set +x
+          set -euo pipefail
+          umask 077
+          test -n "$ORACLE_HOST" && test -n "$ORACLE_SSH_KEY" && test -n "$ORACLE_KNOWN_HOSTS"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+          tar -czf "$tmp/import.tgz" ops/trading-desk-oracle-install.sh src/core/market.js src/core/trading-desk.js server/trading-desk-monitor.mjs server/trading-desk-sidecar.mjs
+          [[ "$(stat -c %s "$tmp/import.tgz")" -lt 60000 ]]
+          result=0
+          {
+            printf "set -euo pipefail\numask 077\ntmp=\$(mktemp -d)\ntrap 'rm -rf -- \"\$tmp\"' EXIT\n"
+            printf "base64 -d <<'ARCHIVE' >\"\$tmp/install.tgz\"\n"
+            base64 "$tmp/import.tgz"
+            printf "ARCHIVE\ntar -xzf \"\$tmp/install.tgz\" -C \"\$tmp\"\nbash \"\$tmp/ops/trading-desk-oracle-install.sh\" \"\$tmp\"\n"
+          } | timeout 245 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -s' >"$tmp/status" 2>"$tmp/error" || result=$?
+          grep -Ex '(ABORT_[A-Z_]+|MANUAL_ROLLBACK_[A-Z_]+|STAGED_FILES_NOT_ENABLED|FIRST_SCAN_CONFIRMED|MARKET_ROWS=[0-9]+|NEWS_ITEMS=[0-9]+|MISSING_FEEDS=[0-9]+|PRIVATE_AUTHENTICATED_SNAPSHOT_OK|MONITOR_RUNNING_PRIVATE|EXISTING_GATEWAY_AND_WESTBAHN_UNCHANGED)' "$tmp/status" || true
+          [[ "$result" == 0 ]]
+          grep -qx MONITOR_RUNNING_PRIVATE "$tmp/status"
