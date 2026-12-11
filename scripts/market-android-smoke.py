@@ -1,4 +1,5 @@
 """Verify signed 1.6.11 → 1.6.15, real IME geometry and market navigation."""
+from pathlib import Path
 import re
 import subprocess as sp
 import time
@@ -161,7 +162,9 @@ chat("Aufgabe: Markt Regression", use_enter=False)
 label("Aufgaben-Agent · Gespeichert")
 time.sleep(1)
 adb("shell", "am", "force-stop", PKG)
-assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.15-release.apk")
+candidate_apks = list(Path("candidate").glob("AgentZentrale-*-release.apk"))
+assert len(candidate_apks) == 1, f"Expected exactly one verified candidate APK; found {candidate_apks}"
+assert "Success" in adb("install", "-r", str(candidate_apks[0]))
 assert before == uid()
 launch()
 label("Deine Übersicht", seek_recent=False)
