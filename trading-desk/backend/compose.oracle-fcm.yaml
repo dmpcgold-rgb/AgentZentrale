@@ -1,0 +1,65 @@
+name: agentzentrale-desk-v2-fcm
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    mem_limit: 256m
+    cpus: 0.30
+    environment:
+      POSTGRES_DB: desk
+      POSTGRES_USER: desk
+      POSTGRES_PASSWORD_FILE: /run/secrets/desk_db_password
+    secrets: [desk_db_password]
+    volumes: [desk_pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "desk", "-d", "desk"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+  queue:
+    image: redis:7-alpine
+    restart: unless-stopped
+    mem_limit: 96m
+    cpus: 0.15
+    read_only: true
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "noeviction"]
+  desk:
+    build: .
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: 0.40
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      db:
+        condition: service_healthy
+      queue:
+        condition: service_started
+    ports:
+      - "127.0.0.1:8894:8787"
+    environment:
+      PGPASSWORD_FILE: /run/secrets/desk_db_password
+      DESK_TOKEN_FILE: /run/secrets/desk_token
+      DESK_AUDIT_KEY_FILE: /run/secrets/desk_audit_key
+      REDIS_URL: redis://queue:6379/0
+      DESK_FCM_PROJECT: agentzentrale-trading-desk
+      DESK_FCM_ACCOUNT_FILE: /run/secrets/desk_fcm_account
+    secrets: [desk_db_password, desk_token, desk_audit_key, desk_fcm_account]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 4
+volumes:
+  desk_pg:
+secrets:
+  desk_token:
+    file: ${DESK_SECRETS_DIR:?Pfade zu privaten Secrets setzen}/desk_token
+  desk_audit_key:
+    file: ${DESK_SECRETS_DIR:?Pfade zu privaten Secrets setzen}/desk_audit_key
+  desk_db_password:
+    file: ${DESK_SECRETS_DIR:?Pfade zu privaten Secrets setzen}/desk_db_password
+  desk_fcm_account:
+    file: ${DESK_SECRETS_DIR:?Pfade zu privaten Secrets setzen}/fcm-service-account.json

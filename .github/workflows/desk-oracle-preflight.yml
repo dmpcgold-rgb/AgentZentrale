@@ -1,0 +1,50 @@
+name: Trading Desk Oracle preflight
+on:
+  push:
+    branches: [agentzentrale/oracle-fcm-check]
+    paths: ['.github/workflows/desk-oracle-preflight.yml']
+permissions: {}
+jobs:
+  read-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check existing Oracle connection and private Push prerequisites
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+            echo ORACLE_ACCESS_NOT_CONFIGURED; exit 1
+          fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+          if ! timeout 50 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 \
+              "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -s' > "$tmp/report" 2> "$tmp/error" <<'REMOTE'
+          set +x
+          set -euo pipefail
+          echo ORACLE_AUTHENTICATED
+          if docker compose version >/dev/null 2>&1; then echo COMPOSE_AVAILABLE; else echo COMPOSE_MISSING; fi
+          if systemctl is-active --quiet westbahn-booking.timer; then echo WESTBAHN_TIMER_ACTIVE; else echo WESTBAHN_TIMER_INACTIVE; fi
+          if ss -H -ltn 'sport = :8787' | grep -q .; then echo DEFAULT_PORT_OCCUPIED; fi
+          if ! ss -H -ltn 'sport = :8894' | grep -q .; then echo PRIVATE_PORT_AVAILABLE; else echo PRIVATE_PORT_OCCUPIED; fi
+          if awk '/^MemAvailable:/{exit(!($2>=1300000))}' /proc/meminfo; then echo MEMORY_PRECHECK_OK; else echo MEMORY_PRECHECK_LOW; fi
+          if df -Pk /opt | awk 'END{exit(!($4>=3000000))}'; then echo DISK_PRECHECK_OK; else echo DISK_PRECHECK_LOW; fi
+          if [[ -f /opt/agentzentrale-desk-v2/secrets/fcm-service-account.json && ! -L /opt/agentzentrale-desk-v2/secrets/fcm-service-account.json ]]; then
+            echo FCM_SERVER_FILE_PRESENT
+          else
+            echo FCM_SERVER_FILE_NOT_PROVISIONED
+          fi
+          REMOTE
+          then
+            echo ORACLE_SSH_OR_PRIVILEGE_CHECK_FAILED; exit 1
+          fi
+          grep -Ex '(ORACLE_AUTHENTICATED|COMPOSE_(AVAILABLE|MISSING)|WESTBAHN_TIMER_(ACTIVE|INACTIVE)|DEFAULT_PORT_OCCUPIED|PRIVATE_PORT_(AVAILABLE|OCCUPIED)|MEMORY_PRECHECK_(OK|LOW)|DISK_PRECHECK_(OK|LOW)|FCM_SERVER_FILE_(PRESENT|NOT_PROVISIONED))' "$tmp/report"
