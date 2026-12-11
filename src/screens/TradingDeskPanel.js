@@ -1,7 +1,8 @@
 import React, {useMemo,useState} from 'react';
 import {Linking,Pressable,StyleSheet,Text,TextInput,View} from 'react-native';
 import {DESK_MARKETS,tradingDesk} from '../core/trading-desk.js';
-import {deskBrief,priceLine} from '../core/trading-desk-board.js';
+import {deskBrief,priceLine,watchlistAssetDesk} from '../core/trading-desk-board.js';
+import DeskCockpit from './DeskCockpit.js';
 import {Card,Muted} from '../components/Kit';
 import {T} from '../theme.js';
 
@@ -12,7 +13,7 @@ const time=t=>t&&Number.isFinite(Date.parse(t))?new Intl.DateTimeFormat('de-AT',
   timeZone:'Europe/Vienna',dateStyle:'short',timeStyle:'short'}).format(new Date(t)):'—';
 const open=url=>void Linking.openURL(url).catch(()=>{});
 export default function TradingDeskPanel({report,server}){
-  const [id,setId]=useState('NASDAQCOM'),[section,setSection]=useState('index'),[active,setActive]=useState(null),[question,setQuestion]=useState(null);
+  const [id,setId]=useState('NASDAQCOM'),[section,setSection]=useState('index'),[active,setActive]=useState(null),[question,setQuestion]=useState(null),[overview,setOverview]=useState(true);
   const localDesk=useMemo(()=>tradingDesk(report,id),[report,id]);
   const serverDesk=server?.desks?.find(row=>row.id===id);
   const age=Date.now()-Date.parse(server?.checkedAt);
@@ -25,9 +26,8 @@ export default function TradingDeskPanel({report,server}){
   const resetDetail=()=>{setActive(null);setQuestion(null);};
   return <View>
     <Card>
-      <Text accessibilityRole="header" style={s.title}>Trading-Desk</Text>
-      <Muted>Sechs Analyse-Rollen · keine automatische Order</Muted>
-      <Muted style={{marginTop:8}}>{sourceNotice}</Muted>
+      <Text accessibilityRole="header" style={s.title}>{section==='index'?'Markt auswählen':'Titel auswählen'}</Text>
+      {!overview&&section==='index'?<Muted style={{marginTop:8}}>{sourceNotice}</Muted>:null}
       <View style={s.wrap}>
         {[['index','Indizes'],['stock','Aktien'],['etf','ETFs']].map(([key,label])=><Choice key={key}
           label={label} selected={section===key} press={()=>{setSection(key);resetDetail();}} />)}
@@ -35,16 +35,23 @@ export default function TradingDeskPanel({report,server}){
       {section==='index'?<>
       <View style={s.wrap}>{DESK_MARKETS.map(f=><Choice key={f.id} label={f.name} selected={id===f.id}
         press={()=>{setId(f.id);resetDetail();}} />)}</View>
-      <View style={s.chart}>
+      {!overview?<View style={s.chart}>
         <Text style={s.name}>{desk.name}</Text>
         <Text style={s.title}>{Number.isFinite(desk.last)?fmt(desk.last)+' Pkt.':'—'}</Text>
         <Muted>{desk.asOf?'Schlusskurs · '+desk.asOf:'Kein Schlusskurs verfügbar'}</Muted>
         <PriceChart points={desk.points}/>
         <Muted>{brief.volume?'Volumen '+brief.volume+'× Basis':'Kein vergleichbares Handelsvolumen aus der Quelle'}</Muted>
-      </View>
+      </View>:null}
       </>:null}
     </Card>
-    {section!=='index'?<Watchlist key={section} kind={section} data={server?.watchlist}/>:<>
+    {section!=='index'?<Watchlist key={section} kind={section} data={server?.watchlist} intervalMinutes={server?.intervalMinutes}/>:<>
+    <View style={[s.wrap,{marginTop:2}]}>
+      <Choice label="Cockpit" selected={overview} press={()=>setOverview(true)}/>
+      <Choice label="Belege und Verlauf" selected={!overview} press={()=>setOverview(false)}/>
+    </View>
+    {overview?<DeskCockpit desk={desk} brief={brief} serverFresh={onServer}
+      stamp={onServer?server.checkedAt:desk.checkedAt} intervalMinutes={server?.intervalMinutes}/>:<>
+
     <Card style={s.paperCard}>
       <Text accessibilityRole="header" style={s.paperHead}>Gruppenchat · Trading-Desk</Text>
       <Text style={s.paperMuted}>Sechs Rollen · dieselbe Marktprüfung · keine ausgeführten Orders</Text>
@@ -87,7 +94,7 @@ export default function TradingDeskPanel({report,server}){
         <Muted>{h.review?'Kursänderung bis '+h.review.asOf+': '+(h.review.change>=0?'+':'')+fmt(h.review.change)+' %':
           'Nächster neuer Schlusskurs steht aus.'}</Muted>
       </View>):<Muted style={{marginTop:8}}>Noch keine bestätigte Server-Historie.</Muted>}
-    </Card></>}
+    </Card></>}</>}
   </View>;
 }
 function PriceChart({points}){
@@ -105,7 +112,7 @@ function PriceChart({points}){
     {chart.length?<View style={[s.endPoint,{top:chart.at(-1).y-3,left:chart.at(-1).x-3}]}/>:null}
   </View>;
 }
-function Watchlist({kind,data}){
+function Watchlist({kind,data,intervalMinutes}){
   const [query,setQuery]=useState(''),[limit,setLimit]=useState(16),[picked,setPicked]=useState(null);
   const rows=(Array.isArray(data?.rows)?data.rows:[]).slice(0,350).filter(x=>x?.kind===kind&&
     typeof x.isin==='string'&&typeof x.name==='string');
@@ -114,6 +121,8 @@ function Watchlist({kind,data}){
   const result=matches.slice(0,limit);
   const age=Date.now()-Date.parse(data?.checkedAt);
   const stale=!Number.isFinite(age)||age<0||age>=35*60_000;
+  const pickedRow=matches.find(row=>row.isin===picked);
+  const pickedDesk=watchlistAssetDesk(pickedRow,stale||!!data?.down?.includes(kind));
   const source=kind==='stock'?'https://www.wienerborse.at/marktdaten/statistiken/tagesstatistiken/tagesstatistik-download/':
      'https://www.wienerborse.at/exchange-traded-funds/';
   return <Card>
@@ -124,7 +133,12 @@ function Watchlist({kind,data}){
       accessibilityLabel="Name oder ISIN suchen" placeholder="Name oder ISIN suchen" placeholderTextColor={T.muted}
       autoCorrect={false} style={s.input}/>
     {stale||data?.down?.includes(kind)?<Muted style={{marginTop:8}}>Quelle noch nicht bestätigt oder teilweise nicht erreichbar.</Muted>:null}
-    {result.map(row=><Pressable accessibilityRole="button" key={row.isin} style={s.asset}
+    {pickedDesk?<View style={{marginTop:10}}>
+      <Choice label="Zur Watchlist zurück" press={()=>setPicked(null)}/>
+      <DeskCockpit desk={pickedDesk} brief={deskBrief(pickedDesk)}
+        stamp={data?.checkedAt} serverFresh={!stale&&!data?.down?.includes(kind)} intervalMinutes={intervalMinutes} asset/>
+    </View>:null}
+    {!pickedDesk?result.map(row=><Pressable accessibilityRole="button" accessibilityState={{selected:row.isin===picked}} key={row.isin} style={s.asset}
       onPress={()=>setPicked(picked===row.isin?null:row.isin)}>
       <Text style={s.name}>{row.name}</Text>
       <Muted>{row.isin} · {Number.isFinite(row.last)?fmt(row.last):'—'} · {row.asOf}{row.time?' '+row.time:''}</Muted>
@@ -132,10 +146,9 @@ function Watchlist({kind,data}){
         {Number.isFinite(row.change)?(row.change>0?'+':'')+fmt(row.change)+' % zum Vortag':'Vortagesvergleich fehlt'}
         {stale||row.stale?' · gespeicherter Stand':''}
       </Text>
-      {picked===row.isin?<Muted style={{marginTop:3}}>Börsenplatz Wien. Keine Order und keine persönliche Anlageempfehlung.</Muted>:null}
-    </Pressable>)}
+    </Pressable>):null}
     {!result.length?<Muted style={{marginTop:8}}>{rows.length?'Keine passenden Titel.':'Noch keine bestätigte Server-Watchlist.'}</Muted>:null}
-    {matches.length>limit?<Choice label="Mehr Titel anzeigen" press={()=>setLimit(limit+16)} />:null}
+    {!pickedDesk&&matches.length>limit?<Choice label="Mehr Titel anzeigen" press={()=>setLimit(limit+16)} />:null}
     <Pressable accessibilityRole="link" onPress={()=>open(source)} style={s.link}>
       <Text style={s.linkText}>Kursquelle öffnen</Text>
     </Pressable>

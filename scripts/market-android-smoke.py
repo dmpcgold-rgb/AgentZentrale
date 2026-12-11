@@ -1,4 +1,4 @@
-"""Verify signed 1.6.10 → 1.6.11, real IME geometry and market navigation."""
+"""Verify signed 1.6.11 → 1.6.12, real IME geometry and market navigation."""
 import re
 import subprocess as sp
 import time
@@ -150,14 +150,14 @@ def keyboard_regression(tail_marker):
 
 
 adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.10-release.apk")
+assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.11-release.apk")
 before = uid()
 launch()
 chat("Aufgabe: Markt Regression", use_enter=False)
 label("Aufgaben-Agent · Gespeichert")
 time.sleep(1)
 adb("shell", "am", "force-stop", PKG)
-assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.11-release.apk")
+assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.12-release.apk")
 assert before == uid()
 launch()
 label("Deine Übersicht", seek_recent=False)
@@ -217,6 +217,7 @@ print("PASS: Aktien and ETFs have searchable watchlists in the signed APK and no
 
 
 tap("Indizes")
+tap("Belege und Verlauf")
 label("Gruppenchat · Trading-Desk")
 for role in ("Scanner", "News", "Trader", "Risiko", "Kontrolle", "Skeptiker"):
     # Role states vary according to actual source availability; assert the prefix.
@@ -238,3 +239,32 @@ tap("Warum dieses Urteil?")
 tap("Welches Risiko?")
 label("Nachkontrolle")
 print("PASS: Trading Desk group thread shows all six roles, evidence explanations and follow-up review.")
+
+
+# Reopen the desk from top after preceding evidence tab assertions.
+def scroll_market_up():
+    adb("shell", "uiautomator", "dump", "/sdcard/az-ui.xml")
+    nodes = list(ET.fromstring(adb("exec-out", "cat", "/sdcard/az-ui.xml")).iter("node"))
+    scroll = next((node for node in nodes if node.get("class") == "android.widget.ScrollView"
+                   and node.get("package")==PKG), None)
+    if scroll is None:
+        return
+    x1,y1,x2,y2 = bounds(scroll)
+    x = str((x1+x2)//2)
+    adb("shell", "input", "swipe", x, str(y1+(y2-y1)//5), x, str(y2-(y2-y1)//6), "300")
+
+for _ in range(7):
+    scroll_market_up()
+tap("Cockpit")
+label("Desk: Volumen")
+tap("Desk: Ausstieg")
+label("NACHKONTROLLE · KEINE ECHTE POSITION")
+tap("Warum jetzt?")
+label("SKEPTIKER · Warum jetzt?")
+label("Frage an den Trading-Desk")
+tap("Frage an den Trading-Desk")
+type_text("Risiko?")
+tap("Frage an den Trading-Desk senden")
+label("RISIKO · Risiko?")
+adb("shell", "input", "keyevent", "4")
+print("PASS: cockpit allows role selection, evidence-only exit, quick questions and composer on signed Android.")
