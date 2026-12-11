@@ -1,0 +1,48 @@
+name: Trading Desk Oracle private staging
+permissions:
+  contents: read
+jobs:
+  stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v4
+    - name: Stage the separate stopped Desk without enabling Firebase
+      shell: bash
+      env:
+        ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+        ORACLE_USER: ${{ secrets.ORACLE_USER }}
+        ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+        ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+      run: |
+        set -euo pipefail
+        umask 077
+        if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+          echo ORACLE_ACCESS_NOT_CONFIGURED; exit 1
+        fi
+        tmp=$(mktemp -d)
+        trap 'rm -rf -- "$tmp"' EXIT
+        printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+        printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+        install -d "$tmp/payload"
+        cp -a trading-desk/backend/{Dockerfile,requirements.txt,.dockerignore,compose.oracle-fcm.yaml,desk} "$tmp/payload/"
+        install -m 0500 trading-desk/ops/oracle-stage-desk.sh "$tmp/payload/install.sh"
+        remote='sudo -n bash -c '"'"'set -eu; umask 077; d=$(mktemp -d); tar -xf - -C "$d" --no-same-owner --no-same-permissions; set +e; bash "$d/install.sh" "$d"; code=$?; rm -rf -- "$d"; exit "$code"'"'"''
+        set +e
+        tar --format=posix -C "$tmp/payload" -cf - . |
+          timeout 480 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" "$remote" > "$tmp/report" 2> "$tmp/error"
+        code=$?
+        set -e
+        grep -Ex '(STAGING_EXISTS|DESK_STAGING_ABORTED|DESK_IMAGE_BUILD_FAILED|DESK_HEALTH_START_FAILED|PRIVATE_DESK_API_HEALTH_AUTH_OK|MARKET_WORKER_STOPPED_AND_PUSH_NOT_PROVISIONED|EXISTING_AGENT_AND_WESTBAHN_UNCHANGED)' "$tmp/report" || true
+        if [[ "$code" -ne 0 ]]; then echo PRIVATE_DESK_STAGING_FAILED; exit 1; fi
+        grep -qx PRIVATE_DESK_API_HEALTH_AUTH_OK "$tmp/report"
+        grep -qx EXISTING_AGENT_AND_WESTBAHN_UNCHANGED "$tmp/report"
+'on':
+  push:
+    branches:
+    - agentzentrale/oracle-fcm-stage
+    paths:
+    - .github/workflows/desk-oracle-stage.yml
+concurrency:
+  group: oracle-agentzentrale-deploy
+  cancel-in-progress: false
