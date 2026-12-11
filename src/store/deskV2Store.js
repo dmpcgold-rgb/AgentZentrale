@@ -1,6 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {AppState} from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import {createNativeDeskPush,deskNativePushConfigured,watchAndroidPushTokens} from './deskPushNative.js';
 import {asDeskSnapshot,createDeskApi,DeskApiError,normalizeDeskCredentials,watchDesk} from '../api/desk-v2.js';
 
 const KEY='agentzentrale.tradingdesk.v2.connection';
@@ -10,8 +11,47 @@ export function useTradingDeskServer(active=true){
   const [config,setConfig]=useState(null),[loading,setLoading]=useState(true);
   const [connection,setConnection]=useState('idle'),[snapshot,setSnapshot]=useState(null),[events,setEvents]=useState([]);
   const [error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const [push,setPush]=useState(null),[pushNotice,setPushNotice]=useState(''),[pushBusy,setPushBusy]=useState(false);
   const watch=useRef(null),locked=useRef(false),epoch=useRef(0);
   const api=useMemo(()=>config?createDeskApi(config):null,[config]);
+  const pushManager=useMemo(()=>api?createNativeDeskPush(api,config.url):null,[api,config]);
+  useEffect(()=>{
+    let current=true;
+    if(!pushManager){setPush(null);return;}
+    pushManager.current().then(row=>{if(current)setPush(row?{enabled:row.enabled}:null);})
+      .catch(()=>{if(current)setPushNotice('Desk-Push-Zuordnung konnte nicht geprüft werden.');});
+    return ()=>{current=false;};
+  },[pushManager]);
+  useEffect(()=>{
+    if(!pushManager||!push?.enabled||!deskNativePushConfigured)return;
+    const listener=watchAndroidPushTokens(event=>{
+      if(!locked.current&&event?.type==='android')void updatePush('enable',event.data);
+    });
+    return ()=>listener.remove();
+  },[pushManager,push?.enabled]);
+
+  async function updatePush(action,rotated=null){
+    if(locked.current||!pushManager||!['enable','disable','test'].includes(action))return false;
+    locked.current=true;setPushBusy(true);setPushNotice('');
+    const generation=epoch.current;
+    try{
+      await pushManager[action](rotated);
+      const row=await pushManager.current();
+      if(generation!==epoch.current)return false;
+      setPush(row?{enabled:row.enabled}:null);
+      setPushNotice(action==='test'?'Test-Push vom Server angenommen. Der Empfang am Gerät ist damit noch nicht bestätigt.':
+        action==='enable'?(rotated?'Android-Push-Zuordnung aktualisiert.':'Dieses Gerät ist für echte Server-Pushs angemeldet.'):
+        'Dieses Gerät wurde beim Server abgemeldet.');
+      return true;
+    } catch(problem){
+      const row=await pushManager.current().catch(()=>null);
+      if(generation===epoch.current){
+        if(row)setPush({enabled:row.enabled});
+        setPushNotice(problem?.message??'Desk-Push konnte nicht geändert werden.');
+      }
+      return false;
+    } finally {locked.current=false;if(generation===epoch.current)setPushBusy(false);}
+  }
   useEffect(()=>{
     let current=true;
     SecureStore.getItemAsync(KEY,options).then(raw=>{
@@ -45,6 +85,7 @@ export function useTradingDeskServer(active=true){
       await candidate.health();
       const verified=asDeskSnapshot(await candidate.snapshot());
       if(generation!==epoch.current)return false;
+      if(config&&next.url!==config.url&&await pushManager?.current())await pushManager.disable();
       await SecureStore.setItemAsync(KEY,JSON.stringify(next),options);
       if(generation!==epoch.current)return false;
       watch.current?.stop();
@@ -59,12 +100,14 @@ export function useTradingDeskServer(active=true){
     if(locked.current)return false;
     locked.current=true;setBusy(true);setError('');
     try{
+      if(await pushManager?.current())await pushManager.disable();
       await SecureStore.deleteItemAsync(KEY,options);
+      setPush(null);setPushNotice('');
       watch.current?.stop();
       setConfig(null);setSnapshot(null);setEvents([]);setConnection('idle');
       return true;
-    } catch {
-      setError('Desk-Verbindung konnte nicht entfernt werden.');return false;
+    } catch(problem) {
+      setError(problem?.message??'Desk-Verbindung konnte nicht entfernt werden.');return false;
     } finally{locked.current=false;setBusy(false);}
   }
   async function command(name,...args){
@@ -86,5 +129,5 @@ export function useTradingDeskServer(active=true){
     }finally{locked.current=false;if(generation===epoch.current)setBusy(false);}
   }
   return {connected:!!config,url:config?.url??'',loading,connection,snapshot,events,error,busy,
-    save,disconnect,command,refresh:()=>watch.current?.refresh()};
+    save,disconnect,command,push,pushNotice,pushBusy,pushConfigured:deskNativePushConfigured,updatePush,refresh:()=>watch.current?.refresh()};
 }

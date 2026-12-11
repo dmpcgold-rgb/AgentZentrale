@@ -16,6 +16,13 @@ const skyline=[24,39,20,42,30,23,45,29,25,36,23,31,37,29,41,20];
 const signed=(n,d=2)=>validNum(n)?(n>0?'+':'')+metric(n,d):'—';
 const money=(n,c='')=>validNum(n)?signed(n)+(c?' '+c:''):'—';
 const percent=n=>validNum(n)?metric(n*100)+' %':'—';
+const markets={crypto:'Krypto',stock:'Aktien',etf:'ETFs'};
+const feedLabel=q=>({live_single_venue:'Letzter IEX-Handel · nur Beobachtung',market_closed:'US-Börse geschlossen · letzter verfügbarer Kurs',
+  historic:'Historischer IEX-Kurs · nur Beobachtung',stale:'IEX-Kurs nicht aktuell · nur Beobachtung'}[q?.price_status]??'');
+const supported=s=>{
+  const list=seqArray(s.instruments).filter(i=>typeof i?.symbol==='string'&&i.symbol.length<=16);
+  return list.length?list:seqArray(s.supported_symbols).filter(sym=>typeof sym==='string').map(symbol=>({symbol,asset_class:'crypto',available:true}));
+};
 const roleOf=(id,agents)=>agents.find(a=>a?.id===id)??{id,name:id==='user'?'Du':AGENT_STYLE[id]?.name??'Desk'};
 const colorOf=agent=>AGENT_STYLE[agent?.id]?.color??'#6A668A';
 const runStatus=a=>/^(running|analyzing|working|analysiert)$/i.test(String(a?.status));
@@ -85,6 +92,7 @@ export default function DeskV2Panel({legacy}){
               ()=>void desk.command('setRunning',!s.running))}/>
           <CostView {...{colors,s}}/>
         </>:null}
+        <DeskPushSettings {...{desk,colors,networkOkay,notify}}/>
         <Txt colors={colors} bold>Desk-Design</Txt>
         <View style={st.tabs}>{[['system','System'],['dark','Dunkel'],['light','Hell']].map(([value,label])=><Btn
           key={value} {...{colors}} label={label} selected={appearance===value} onPress={()=>persistAppearance(value)}/>)}</View>
@@ -95,6 +103,26 @@ export default function DeskV2Panel({legacy}){
           ()=>void desk.disconnect())}/>
       </Panel>:null}
     </>:null}
+  </View>;
+}
+function DeskPushSettings({desk,colors,networkOkay,notify}){
+  const disabled=desk.pushBusy||desk.busy||!networkOkay;
+  return <View style={st.stack}>
+    <Txt colors={colors} bold>Server-Push auf diesem Android-Gerät</Txt>
+    <Txt colors={colors} muted>{desk.push?.enabled?'Zuletzt vom Server bestätigt. ':
+      desk.push?'Anmeldung nicht bestätigt. ':'Nicht angemeldet. '}
+      Meldungen können auch bei geschlossener App über Android eintreffen.</Txt>
+    {!desk.pushConfigured?<Txt colors={colors} muted>Diese APK wurde ohne Firebase-Konfiguration gebaut. Echte Desk-Pushs sind darin nicht verfügbar.</Txt>:null}
+    {desk.pushNotice?<Txt colors={colors} accessibilityLiveRegion="polite">{desk.pushNotice}</Txt>:null}
+    {desk.pushConfigured&&!desk.push?.enabled?<Btn {...{colors}} label="Android-Server-Push aktivieren" disabled={disabled}
+      onPress={()=>notify('Server-Push erlauben?','Nur der Android-Gerätetoken wird auf dem eigenen Desk-Server gespeichert. Android kann zusätzlich um Erlaubnis bitten.',
+        ()=>void desk.updatePush('enable'))}/>:null}
+    {desk.push?.enabled?<Btn {...{colors}} label="Echten Test-Push senden" disabled={disabled}
+      onPress={()=>void desk.updatePush('test')}/>:null}
+    {desk.push?<Btn {...{colors}} label="Gerät vom Server-Push abmelden" disabled={disabled}
+      onPress={()=>notify('Push auf diesem Gerät abmelden?','Der Server sendet anschließend keine Desk-Meldungen mehr an dieses Gerät.',
+        ()=>void desk.updatePush('disable'))}/>:null}
+    <Txt colors={colors} muted>Diese Funktion ist unabhängig von den lokalen Markt-Warnungen der App.</Txt>
   </View>;
 }
 function ConnectionFields({url,token,setUrl,setToken,desk,colors}){
@@ -110,13 +138,17 @@ function ConnectionFields({url,token,setUrl,setToken,desk,colors}){
 function DeskRoom({colors,desk,s,agents,queueOkay,focusAgent,networkOkay,notify}){
   const [symbol,setSymbol]=useState('');
   const pending=useRef(null);
-  const symbols=seqArray(s.supported_symbols).filter(sym=>typeof sym==='string').slice(0,40);
+  const [type,setType]=useState('crypto');
+  const catalog=supported(s);
+  const choices=catalog.filter(i=>i.asset_class===type).slice(0,40);
+  const symbols=choices.map(i=>i.symbol);
+  const listed=choices.find(i=>i.symbol===symbol)??choices[0];
   const selected=symbols.includes(symbol)?symbol:symbols[0]??'';
   const recent=deskMessages(desk.events);
   const daylight=deskLight(new Date().toISOString());
   const last=recent.at(-1), actor=last?roleOf(last.payload?.actor==='user'?'user':last.actor,agents):null;
   const runAnalysis=()=>{
-    if(!selected)return;
+    if(!selected||listed?.available===false)return;
     const intent=pending.current?.symbol===selected?pending.current:{symbol:selected,id:deskRequestId()};
     pending.current=intent;
     notify('Marktanalyse planen?',selected+' · Analysiert am Server. Externe Modellkosten sind nur bei deiner dort eingerichteten Konfiguration möglich. Keine Order.',
@@ -143,9 +175,12 @@ function DeskRoom({colors,desk,s,agents,queueOkay,focusAgent,networkOkay,notify}
       {!agents.length?<Txt colors={colors} muted>Der Server hat keine Rollen gemeldet.</Txt>:null}
       {last&&actor?<View style={[st.bubble,{backgroundColor:colors.tile}]}><Txt colors={colors} color={colorOf(actor)} bold>
         {actor.name} · {stamp(last.at)}</Txt><Txt colors={colors}>{eventText(last)}</Txt></View>:null}
+      <View style={st.tabs}>{Object.entries(markets).filter(([id])=>catalog.some(i=>i.asset_class===id)).map(([id,label])=><Btn key={id} {...{colors}} label={label}
+        selected={type===id} onPress={()=>{setType(id);setSymbol('');}}/>)}</View>
       {symbols.length?<View style={st.tabs}>{symbols.map(sym=><Btn key={sym} {...{colors}} label={sym} selected={sym===selected}
         onPress={()=>{if(pending.current?.symbol!==sym)pending.current=null;setSymbol(sym);}}/>)}</View>:null}
-      <Btn {...{colors}} label="Analyse am Server planen" disabled={!queueOkay||!selected} onPress={runAnalysis}/>
+      <Btn {...{colors}} label="Analyse am Server planen" disabled={!queueOkay||!selected||listed?.available===false} onPress={runAnalysis}/>
+      {listed?.available===false?<Txt colors={colors} muted>US-Aktien und US-ETFs: Der IEX-Kurszugang ist noch nicht verbunden.</Txt>:null}
       {!queueOkay?<Txt colors={colors} muted>Neue Analysen brauchen einen erreichbaren, laufenden Desk mit Warteschlange.</Txt>:null}
     </Panel>
     <Decision colors={colors} decision={s.decision} agents={agents}/>
@@ -196,7 +231,11 @@ function Decision({colors,decision,agents}){
 function Dashboard({colors,s}){
   const p=normalizedPortfolio(s.portfolio),quotes=seqArray(s.quotes).slice(0,30);
   const [symbol,setSymbol]=useState('');
-  const q=quotes.find(item=>item?.symbol===symbol)??quotes[0];
+  const [type,setType]=useState('crypto');
+  const catalog=supported(s);
+  const visible=catalog.filter(i=>i.asset_class===type);
+  const selection=visible.find(i=>i.symbol===symbol)??visible[0];
+  const q=quotes.find(item=>item?.symbol===selection?.symbol);
   return <>
     <Panel title="Dashboard" colors={colors}>
       <Txt colors={colors} muted>{s.mode==='paper'?'Nur virtuelles Kapital.':'Beobachtung · keine neuen Paper-Aufträge.'} Keine Live-Kurszusage.</Txt>
@@ -208,9 +247,13 @@ function Dashboard({colors,s}){
       <Txt colors={colors} bold>Kapitalentwicklung</Txt><LineChart colors={colors} values={finiteCurve(p.equity_curve)}/>
     </Panel>
     <Panel title="Marktübersicht" colors={colors}>
-      {quotes.length?<View style={st.tabs}>{quotes.map(item=><Btn key={item.symbol} {...{colors}} label={item.symbol}
-        selected={q?.symbol===item.symbol} onPress={()=>setSymbol(item.symbol)}/>)}</View>:<Txt colors={colors} muted>Keine bestätigten Kursdaten.</Txt>}
+      <View style={st.tabs}>{Object.entries(markets).filter(([id])=>catalog.some(i=>i.asset_class===id)).map(([id,label])=><Btn key={id} {...{colors}} label={label}
+          selected={id===type} onPress={()=>{setType(id);setSymbol('');}}/>)}</View>
+      {visible.length?<View style={st.tabs}>{visible.map(item=><Btn key={item.symbol} {...{colors}} label={item.symbol}
+        selected={selection?.symbol===item.symbol} onPress={()=>setSymbol(item.symbol)}/>)}</View>:null}
+      {!q?<Txt colors={colors} muted>{selection?.available===false?'IEX-Kurszugang noch nicht verbunden.':'Noch keine bestätigten Kursdaten für dieses Symbol.'}</Txt>:null}
       {q?<><Txt colors={colors} bold>{q.symbol} · {money(q.price,q.currency)}</Txt>
+        {q.display_only?<Txt colors={colors} muted>{feedLabel(q) || 'Nur Marktbeobachtung. Keine Order.'}</Txt>:null}
         <Txt colors={colors} muted>{plain(q.source,'Quelle nicht angegeben')} · {stamp(q.as_of)} (Wien)</Txt>
         {q.source_url?<Btn {...{colors}} label="Originalquelle öffnen" role="link" onPress={()=>openSource(q.source_url)}/>:null}
         <Candles colors={colors} rows={q.candles}/></>:null}

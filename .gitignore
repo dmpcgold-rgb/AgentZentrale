@@ -17,3 +17,6 @@ server/data/
 .venv/
 __pycache__/
 *.pyc
+
+# Per-build Firebase configuration (no service account belongs in the APK).
+google-services.json

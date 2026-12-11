@@ -1,4 +1,4 @@
-"""Verify signed 1.6.11 → 1.6.13, real IME geometry and market navigation."""
+"""Verify signed 1.6.11 → 1.6.14, real IME geometry and market navigation."""
 import re
 import subprocess as sp
 import time
@@ -157,7 +157,7 @@ chat("Aufgabe: Markt Regression", use_enter=False)
 label("Aufgaben-Agent · Gespeichert")
 time.sleep(1)
 adb("shell", "am", "force-stop", PKG)
-assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.13-release.apk")
+assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.14-release.apk")
 assert before == uid()
 launch()
 label("Deine Übersicht", seek_recent=False)

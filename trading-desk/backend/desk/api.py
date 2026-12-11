@@ -14,8 +14,10 @@ from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Qu
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import market
+from .alpaca_market import INSTRUMENTS, EquityUnavailable, Config as EquityConfig
 from .claude import costs as model_costs
 from .news import News
+from .push import TOKEN_PATTERN
 from .store import Store, now_iso, encode
 
 ROLES = [
@@ -97,10 +99,19 @@ class Agent(Strict):
     permissions: list[Literal["read_market", "analyze", "read_news"]] | None = Field(default=None, max_length=3)
 
 
+class Device(Strict):
+    token: str = Field(pattern=TOKEN_PATTERN)
+
+
 class Runtime:
-    def __init__(self, store, provider=market.fetch_quote, redis_url=None, claude=None):
+    def __init__(self, store, provider=market.fetch_quote, redis_url=None, claude=None, push=None):
         self.store, self.provider, self.redis_url = store, provider, redis_url
         self.claude = claude
+        self.push = push
+        try:
+            self.equity_feed = EquityConfig.from_env() is not None
+        except EquityUnavailable:
+            self.equity_feed = False
         self.news = News() if provider is market.fetch_quote else None
         self.redis = None
         self.queue_ok = False
@@ -192,20 +203,23 @@ class Runtime:
         from .paper import PaperVeto, execute, exit_orders, mark, metrics
         s = self.store.snapshot()
         payload = job["payload"]
-        symbol = payload.get("symbol") or next(reversed(s["quotes"]), market.COINS[0])
+        symbol = payload.get("symbol") or next((i for i in reversed(s["quotes"]) if i in market.COINS), market.COINS[0])
         target = payload.get("target")
         now = utc()
         try:
             quote = s["quotes"].get(symbol) if job["kind"] == "chat" else None
+            equity = symbol in INSTRUMENTS
             if not quote or expired(quote.get("as_of"), 300, now):
                 quote = await self.provider(symbol)
-            if not quote.get("verified") or quote.get("symbol") != symbol or expired(quote.get("as_of"), 300, now):
+            if (not quote.get("verified") or quote.get("symbol") != symbol
+                or (not equity and expired(quote.get("as_of"), 300, now))
+                or (equity and (quote.get("tradable") is not False or quote.get("display_only") is not True))):
                 raise market.DataUnavailable("Kursquelle ist veraltet oder nicht eindeutig.")
             marks = {**s["quotes"], symbol: quote}
             pf = metrics(s["book"], self.paper_quotes(marks), now=now)
             snapshot = {**quote, "bars": [dict(row, ts=row["time"]) for row in quote["candles"]],
                         "bar_interval_seconds": quote.get("bar_interval_seconds", 3600),
-                        "market_open": quote.get("asset_class") == "crypto", "news": quote.get("news", [])}
+                        "market_open": quote.get("market_open",quote.get("asset_class") == "crypto"), "news": quote.get("news", [])}
             config = s["configs"].get(target,{})
             advisor = self.claude.advisor(key,config) if (self.claude and job["kind"] == "chat"
                 and config.get("model") == self.claude.model and config.get("budget_daily_usd",0)>0) else None
@@ -222,7 +236,10 @@ class Runtime:
                 result = self.current(tx, key, job)
                 if result:
                     state, current = result
+                    old=state["data_ok"].get(symbol)
                     state["data_ok"][symbol] = False
+                    if self.push and old is True and current["kind"] != "chat":
+                        self.push.queue(tx,"data",dedupe="data-"+symbol)
                     state["updated_at"] = now_iso()
                     current["status"] = "rejected"
                     tx.event("data.unavailable", "scanner", {"text": str(e), "symbol": symbol, "request_id": key}, "blocked")
@@ -236,7 +253,14 @@ class Runtime:
             s["data_ok"][symbol] = True
             s["updated_at"] = now_iso()
             decision = self.format_decision(report.get("decision") or {}, symbol)
+            if equity:
+                decision.update(verdict="WARTEN",approved=False,entry=None,stop=None,target=None,rr=None,
+                   reason="US-Aktie bzw. US-ETF wird am IEX-Kursfeed nur beobachtet. Kein Handelsauftrag.")
+            previous=s["decisions"].get(symbol,{})
             s["decisions"][symbol] = decision
+            if (self.push and job["kind"]=="auto" and decision["approved"]
+                    and decision["verdict"]!=previous.get("verdict")):
+                self.push.queue(tx,"signal",dedupe="signal-"+symbol)
             for role in report["agents"].values():
                 if isinstance(role, dict) and (rid:=role.get("id")) in ROLE_IDS:
                     s["agent_runs"][rid] = dict(role, updated_at=s["updated_at"])
@@ -245,7 +269,7 @@ class Runtime:
                     rid = message.get("agent_id")
                     tx.event("desk.message", rid if rid in ROLE_IDS | {"user"} else "system", message, message["status"])
             tx.event("analysis.finished", "system", {"request_id":key,"symbol":symbol,"decision":decision}, "done")
-            if s["mode"] == "paper" and s["running"] and job["kind"] != "chat":
+            if not equity and s["mode"] == "paper" and s["running"] and job["kind"] != "chat":
                 marks = self.paper_quotes(s["quotes"])
                 try:
                     s["book"] = mark(s["book"], marks, now=now)
@@ -273,13 +297,15 @@ class Runtime:
                         book, outcome = execute(s["book"], order, marks, now=now, data_ok=s["data_ok"].get(order["symbol"], False))
                         s["book"] = book
                         tx.event("paper.executed", "risk", outcome, "done")
+                        if self.push:
+                            self.push.queue(tx,"paper",dedupe="paper-"+order["symbol"])
                     except (PaperVeto, ValueError) as e:
                         tx.event("paper.veto", "risk", {"request_id": key, "reason": getattr(e,"code","validation")}, "blocked")
             current["status"] = "done"
 
     @staticmethod
     def paper_quotes(quotes):
-        return {key: {**q, "at": q["as_of"]} for key,q in quotes.items()}
+        return {key: {**q, "at": q["as_of"]} for key,q in quotes.items() if key in market.COINS}
 
     @staticmethod
     def role_portfolio(pf):
@@ -297,10 +323,14 @@ class Runtime:
     async def loop(self):
         while True:
             try:
+                if self.push:
+                    await self.push.once()
                 state = self.store.snapshot()
                 if state["running"] and expired(state.get("last_auto"), 300):
-                    for symbol in market.COINS:
-                        minute = int(utc().timestamp()) // 300
+                    minute = int(utc().timestamp()) // 300
+                    optional = tuple(INSTRUMENTS)
+                    symbols = (*market.COINS, optional[minute % len(optional)]) if self.equity_feed else market.COINS
+                    for symbol in symbols:
                         result = self.enqueue(f"auto-{symbol}-{minute}", {"symbol":symbol}, "auto")
                         if not result.get("duplicate"):
                             await self.hint(result["request_id"])
@@ -332,10 +362,10 @@ class Runtime:
                 await asyncio.sleep(3)
 
 
-def create_app(store, token, *, provider=market.fetch_quote, redis_url=None, worker=True, claude=None):
+def create_app(store, token, *, provider=market.fetch_quote, redis_url=None, worker=True, claude=None, push=None):
     if len(token)<24:
         raise ValueError("DESK_TOKEN requires a server-generated long token")
-    rt=Runtime(store,provider,redis_url,claude)
+    rt=Runtime(store,provider,redis_url,claude,push)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -370,7 +400,10 @@ def create_app(store, token, *, provider=market.fetch_quote, redis_url=None, wor
         return {"version":2,"mode":s["mode"],"running":s["running"],"health":{"db":True,"queue":rt.queue_ok},
                 "updated_at":s["updated_at"],"agents":agents,"quotes":list(s["quotes"].values()),"decision":decision,
                 "portfolio":pf,"costs":model_costs(s,claude),
-                "supported_symbols":list(market.COINS),"live_available":False}
+                "supported_symbols":list(market.SYMBOLS),"live_available":False,
+                "instruments": [{"symbol":i,"asset_class":"crypto","available":True} for i in market.COINS]+[
+                    {"symbol":i,"asset_class":category,"name":name,"available":rt.equity_feed,"display_only":True}
+                    for i,(category,name) in INSTRUMENTS.items()],"push":{"enabled":push is not None}}
 
     @app.get("/v1/desk/events", dependencies=[Depends(auth)])
     async def events(after:int=Query(default=0,ge=0)):
@@ -430,7 +463,9 @@ def create_app(store, token, *, provider=market.fetch_quote, redis_url=None, wor
 
     @app.post("/v1/desk/analyses", dependencies=[Depends(auth)])
     async def analysis(body:Analysis,bgt:BackgroundTasks):
-        if body.symbol not in market.COINS: raise HTTPException(409,"Keine geprüfte Kursanbindung.")
+        if body.symbol not in market.SYMBOLS: raise HTTPException(409,"Keine geprüfte Kursanbindung.")
+        if body.symbol in INSTRUMENTS and not rt.equity_feed:
+            raise HTTPException(409,"US-Aktien und US-ETFs brauchen einen eingerichteten Alpaca-IEX-Kurszugang.")
         return await submit(body,"analysis",bgt)
 
     @app.post("/v1/desk/paper/orders", dependencies=[Depends(auth)])
@@ -438,6 +473,31 @@ def create_app(store, token, *, provider=market.fetch_quote, redis_url=None, wor
         if store.snapshot()["mode"]!="paper": raise HTTPException(409,"Paper Trading ist nicht aktiv.")
         if body.symbol not in market.COINS: raise HTTPException(409,"Keine handelbare Paper-Kursanbindung.")
         return await submit(body,"order",bgt)
+
+    def require_push():
+        if push is None:
+            raise HTTPException(503,"Firebase-Push ist auf diesem Server noch nicht eingerichtet.")
+        return push
+
+    @app.post("/v1/desk/push/devices", dependencies=[Depends(auth)])
+    async def register_push(body:Device):
+        try: return require_push().register(body.token)
+        except ValueError as exc: raise HTTPException(409,"Gerätelimit erreicht.") from exc
+
+    @app.delete("/v1/desk/push/devices", dependencies=[Depends(auth)])
+    async def remove_push(body:Device):
+        return require_push().remove(body.token)
+
+    @app.post("/v1/desk/push/test", dependencies=[Depends(auth)])
+    async def test_push(body:Device,bgt:BackgroundTasks):
+        active=require_push()
+        if not active.status(body.token)["registered"]:
+            raise HTTPException(409,"Dieses Gerät ist nicht für Push registriert.")
+        with store.transaction() as tx:
+            if not active.queue(tx,"test",token=body.token):
+                raise HTTPException(429,"Test wurde kürzlich angefordert oder Warteschlange ist voll.")
+        bgt.add_task(rt.hint,"push")
+        return {"ok":True,"status":"queued"}
 
     @app.get("/v1/desk/audit", dependencies=[Depends(auth)])
     async def audit():
@@ -459,6 +519,7 @@ def app_from_env():
     else:
         database = "postgresql://desk:" + quote(secret("PGPASSWORD"),safe="") + "@db:5432/desk"
     from .claude import from_env
+    from .push import from_env as push_from_env
     storage = Store(database,secret("DESK_AUDIT_KEY").encode())
     return create_app(storage,secret("DESK_TOKEN"),redis_url=os.environ.get("REDIS_URL"),
-                      claude=from_env(storage,secret))
+                      claude=from_env(storage,secret),push=push_from_env(storage))

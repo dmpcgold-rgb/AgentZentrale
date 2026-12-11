@@ -1,3 +1,4 @@
+import {normalizeNativeFcmToken} from '../core/desk-push.js';
 const SAFE_SEGMENT=/^[A-Za-z0-9._~-]+$/;
 const TOKEN=/^[\x21-\x7e]{24,512}$/;
 const TIMEOUT=12_000;
@@ -117,6 +118,9 @@ export function createDeskApi(config,{fetcher=globalThis.fetch,WebSocketImpl=glo
       if(!Object.keys(out).length)throw new DeskApiError('input','Keine zulässige Einstellung verändert.');
       return request('/agents/'+id,{method:'PATCH',body:out});
     },
+    registerPush:token=>request('/push/devices',{method:'POST',body:{token:normalizeNativeFcmToken(token)}}),
+    removePush:token=>request('/push/devices',{method:'DELETE',body:{token:normalizeNativeFcmToken(token)}}),
+    testPush:token=>request('/push/test',{method:'POST',body:{token:normalizeNativeFcmToken(token)}}),
     socket,
   };
 }

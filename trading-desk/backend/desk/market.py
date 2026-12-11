@@ -4,11 +4,12 @@ import asyncio
 from datetime import datetime, timezone
 from math import isfinite
 import httpx
+from .alpaca_market import INSTRUMENTS, EquityUnavailable, fetch_equity
 
 API = "https://api.kraken.com/0/public"
 PAIRS = {"BTC-USD": ("XBTUSD", "XXBTZUSD"), "ETH-USD": ("ETHUSD", "XETHZUSD")}
 COINS = tuple(PAIRS)
-SYMBOLS = (*COINS, "SPY", "QQQ", "NVDA", "AAPL", "MSFT")
+SYMBOLS = (*COINS, *INSTRUMENTS)
 PROVIDER_DOCS = "https://docs.kraken.com/api-reference/market-data/get-ohlc-data"
 
 class DataUnavailable(Exception):
@@ -43,6 +44,11 @@ def data_rows(response, pair):
 
 
 async def fetch_quote(symbol, client=None):
+    if symbol in INSTRUMENTS:
+        try:
+            return await fetch_equity(symbol, client=client)
+        except EquityUnavailable as error:
+            raise DataUnavailable(str(error)) from None
     if symbol not in PAIRS:
         raise DataUnavailable("Für dieses Instrument ist keine geprüfte Kursanbindung aktiv.")
     query, key = PAIRS[symbol]

@@ -1,6 +1,6 @@
 {
   "name": "agentzentrale",
-  "version": "1.6.13",
+  "version": "1.6.14",
   "private": true,
   "type": "module",
   "main": "index.js",
@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "expo": "~57.0.32",
+    "expo-constants": "~57.0.25",
     "expo-status-bar": "~57.0.1",
     "react": "19.2.3",
     "react-native": "0.86.3",

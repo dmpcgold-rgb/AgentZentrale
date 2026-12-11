@@ -383,7 +383,9 @@ def run_desk(
         elif role=="trader":
             technical = (not market_issues and abs(analytics["change_pct"] or 0)>=0.5 and analytics["atr"] and
                          latest.close>analytics["sma5"]>analytics["sma20"] and analytics["change_pct"]>0)
-            if exit_signal:
+            if snapshot.get("display_only") is True:
+                record(role,"observation","Der IEX-Kurs wird nur beobachtet. Keine Einstiegs-, Stop- oder Zielmarken.",market_ids)
+            elif exit_signal:
                 record(role,"observation","Ein Ausstiegssignal hat Vorrang vor einem Neueinstieg.",market_ids,"SELL")
             elif matching:
                 record(role,"observation","Das Symbol ist bereits im Portfolio. Ein zweiter Neueinstieg wird nicht vorgeschlagen.",market_ids)
@@ -422,7 +424,9 @@ def run_desk(
             max_pos=_number(settings.get("max_open_positions",5))
             maximum_exposure=_number(settings.get("max_portfolio_risk",0.04))
             cost_rate=_number(settings.get("estimated_cost_fraction",0.003))
-            if market_issues:
+            if snapshot.get("display_only") is True:
+                risk_reason="Der Kursfeed ist ausschließlich für Marktbeobachtung zugelassen."
+            elif market_issues:
                 risk_reason="Veto: Marktdaten nicht ausreichend verlässlich."
             elif mode not in ("paper","observe"):
                 risk_reason="Veto: Live-Ausführung ist in diesem Dienst nicht verfügbar."
@@ -478,7 +482,7 @@ def run_desk(
     elif "risk" in inactive:
         uncertainties.append("Risikomanager nicht ausgeführt.")
     reviewed = not risk_veto and "risk" not in inactive and "skeptic" not in inactive
-    if not enabled or market_issues:
+    if not enabled or market_issues or snapshot.get("display_only") is True:
         verdict="WAIT"
     elif risk_veto:
         verdict="PASS"

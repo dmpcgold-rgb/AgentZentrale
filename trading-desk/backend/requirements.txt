@@ -3,3 +3,5 @@ uvicorn[standard]>=0.35,<1
 httpx[socks]>=0.28.1,<0.29
 psycopg[binary]>=3.2,<4
 redis>=6,<9
+cryptography>=44,<50
+google-auth[requests]>=2.39,<3
