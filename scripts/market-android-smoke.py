@@ -227,55 +227,72 @@ assert "Demo-Szenario" not in adb("exec-out", "cat", "/sdcard/az-ui.xml")
 print("PASS: Aktien and ETFs have searchable watchlists in the signed APK and no demo selector.")
 
 
-tap("Indizes")
-tap("Belege und Verlauf")
-label("Gruppenchat · Trading-Desk")
+def market_ui():
+    adb("shell", "uiautomator", "dump", "/sdcard/az-market.xml")
+    return list(ET.fromstring(adb("exec-out", "cat", "/sdcard/az-market.xml")).iter("node"))
+
+
+def market_scroll(nodes, *, back=False):
+    candidates = [n for n in nodes if n.get("class") == "android.widget.ScrollView"
+                  and n.get("package")==PKG and bounds(n)[3]-bounds(n)[1] > 420]
+    assert candidates, "Trading-Desk scroll view not found"
+    scroll = max(candidates, key=lambda n: bounds(n)[3]-bounds(n)[1])
+    x1, y1, x2, y2 = bounds(scroll)
+    h = y2-y1
+    x = str((x1+x2)//2)
+    y_top, y_bottom = y1+int(h*.31), y1+int(h*.64)
+    origin, target = (y_top,y_bottom) if back else (y_bottom,y_top)
+    adb("shell", "input", "swipe", x, str(origin), x, str(target), "380")
+
+
+def seek_market(text, *, back_first=False, press=False, prefix=False):
+    # React Native virtualization retains its scroll anchor when tabs replace
+    # their content. Search both directions rather than assuming a reset.
+    directions = (True,False) if back_first else (False,True)
+    for back in directions:
+        previous = None
+        for _ in range(10):
+            nodes = market_ui()
+            for node in nodes:
+                if node.get("package") != PKG:
+                    continue
+                names = (node.get("text",""), node.get("content-desc",""))
+                if not any(n.startswith(text) if prefix else n==text for n in names):
+                    continue
+                x1,y1,x2,y2 = bounds(node)
+                if x2>x1 and y2>y1:
+                    if press:
+                        adb("shell","input","tap",str((x1+x2)//2),str((y1+y2)//2))
+                    return
+            signature = tuple((n.get("text"), n.get("content-desc"), n.get("bounds"))
+                              for n in nodes if n.get("package")==PKG and (n.get("text") or n.get("content-desc")))
+            if signature == previous:
+                break
+            previous = signature
+            market_scroll(nodes, back=back)
+    raise AssertionError(f"Market section not reachable from either direction: {text}")
+
+
+seek_market("Indizes", back_first=True, press=True)
+seek_market("Belege und Verlauf", back_first=True, press=True)
+seek_market("Gruppenchat · Trading-Desk", back_first=True)
 for role in ("Scanner", "News", "Trader", "Risiko", "Kontrolle", "Skeptiker"):
-    # Role states vary according to actual source availability; assert the prefix.
-    seen = False
-    for _ in range(8):
-        adb("shell", "uiautomator", "dump", "/sdcard/az-ui.xml")
-        nodes = list(ET.fromstring(adb("exec-out", "cat", "/sdcard/az-ui.xml")).iter("node"))
-        if any(n.get("text", "").startswith(role + " ·") or n.get("content-desc", "").startswith(role + " ·") for n in nodes):
-            seen = True
-            break
-        scroll = next((n for n in nodes if n.get("class") == "android.widget.ScrollView" and n.get("package")==PKG), None)
-        assert scroll is not None, "Trading-Desk scroll view not found"
-        x1,y1,x2,y2 = bounds(scroll)
-        x = str((x1+x2)//2)
-        adb("shell", "input", "swipe", x, str(y2-(y2-y1)//5), x, str(y1+(y2-y1)//4), "350")
-    assert seen, f"Role missing from the Trading Desk: {role}"
-label("Was ist belegt?")
-tap("Warum dieses Urteil?")
-tap("Welches Risiko?")
-label("Nachkontrolle")
+    seek_market(role + " ·", prefix=True)
+seek_market("Was ist belegt?")
+seek_market("Warum dieses Urteil?", press=True)
+seek_market("Welches Risiko?", press=True)
+seek_market("Nachkontrolle")
 print("PASS: Trading Desk group thread shows all six roles, evidence explanations and follow-up review.")
 
-
-# Reopen the desk from top after preceding evidence tab assertions.
-def scroll_market_up():
-    adb("shell", "uiautomator", "dump", "/sdcard/az-ui.xml")
-    nodes = list(ET.fromstring(adb("exec-out", "cat", "/sdcard/az-ui.xml")).iter("node"))
-    scroll = next((node for node in nodes if node.get("class") == "android.widget.ScrollView"
-                   and node.get("package")==PKG), None)
-    if scroll is None:
-        return
-    x1,y1,x2,y2 = bounds(scroll)
-    x = str((x1+x2)//2)
-    adb("shell", "input", "swipe", x, str(y1+(y2-y1)//5), x, str(y2-(y2-y1)//6), "300")
-
-for _ in range(7):
-    scroll_market_up()
-tap("Cockpit")
-label("Desk: Volumen")
-tap("Desk: Ausstieg")
-label("NACHKONTROLLE · KEINE ECHTE POSITION")
-tap("Warum jetzt?")
-label("SKEPTIKER · Warum jetzt?")
-label("Frage an den Trading-Desk")
-tap("Frage an den Trading-Desk")
+seek_market("Cockpit", back_first=True, press=True)
+seek_market("Desk: Volumen", back_first=True)
+seek_market("Desk: Ausstieg", back_first=True, press=True)
+seek_market("NACHKONTROLLE · KEINE ECHTE POSITION")
+seek_market("Warum jetzt?", press=True)
+seek_market("SKEPTIKER · Warum jetzt?")
+seek_market("Frage an den Trading-Desk", press=True)
 type_text("Risiko?")
-tap("Frage an den Trading-Desk senden")
-label("RISIKO · Risiko?")
+seek_market("Frage an den Trading-Desk senden", press=True)
+seek_market("RISIKO · Risiko?")
 adb("shell", "input", "keyevent", "4")
 print("PASS: cockpit allows role selection, evidence-only exit, quick questions and composer on signed Android.")

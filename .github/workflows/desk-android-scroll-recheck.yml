@@ -1,0 +1,46 @@
+name: Verify already signed Desk Android upgrade
+on:
+  push:
+    branches: [agentzentrale/desk-1614-native-scroll]
+    paths: ['.github/workflows/desk-android-scroll-recheck.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  signed-upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify the exact signed APKs without rebuilding
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir predecessor candidate
+          check() {
+            local id="$1" digest="$2" sha="$3" version="$4" folder="$5"
+            local zip="$RUNNER_TEMP/desk-$id.zip"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" |
+              jq -e --arg sha "$sha" --arg digest "sha256:$digest" '.expired == false and .workflow_run.head_sha == $sha and .digest == $digest' >/dev/null
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$zip"
+            echo "$digest  $zip" | sha256sum -c
+            unzip -p "$zip" "AgentZentrale-$version-release.apk" > "$folder/AgentZentrale-$version-release.apk"
+            local signer
+            signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+            "$signer" verify --print-certs "$folder/AgentZentrale-$version-release.apk" |
+              grep -F 'certificate SHA-256 digest: d66cb2806aafe594e97486aaf98d3ed087cf092250a19ffd501df92e0f9b961d'
+          }
+          check 16544219299 4f323d5b9c5965d8a5f82a2c26be51bdbcfb30496fabb45348cb80780f42026a fe4fee59753b28bcfd6c7528a214da315e1789ce 1.6.11 predecessor
+          check 16551777154 f564c2c7a0b23d409de5f3e5cec465e300c86e10afce026309580969a26467ce abe523d481a6a4bcbb4ce2e88726b118cefcab21 1.6.14 candidate
+          sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel on
+          script: python3 scripts/market-android-smoke.py
