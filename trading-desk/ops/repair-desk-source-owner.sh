@@ -12,7 +12,7 @@ gw="$(docker inspect -f '{{.Id}}:{{.State.Status}}' agentzentrale-agentzentrale-
 [[ "$gw" == *:running ]] && systemctl is-active --quiet westbahn-booking.timer
 [[ -z "$(ss -H -ltn "sport = :$port")" ]]
 [[ -f "$base/Dockerfile" && ! -L "$base/Dockerfile" && -f "$base/compose.staged.yaml" && ! -L "$base/compose.staged.yaml" ]]
-grep -Fxq 'COPY desk ./desk' "$base/Dockerfile"
+grep -Eq '^COPY (\-\-chown=10001:10001 )?desk \./desk$' "$base/Dockerfile"
 [[ -z "$("${dc[@]}" ps -q --status running)" ]]
 docker volume inspect "$project"_desk_pg >/dev/null
 awk '/^MemAvailable:/{exit(!($2>=1300000))}' /proc/meminfo
@@ -32,7 +32,7 @@ sed 's/^COPY desk \.\/desk$/COPY --chown=10001:10001 desk .\/desk/' "$base/Docke
 grep -Fxq 'COPY --chown=10001:10001 desk ./desk' "$base/Dockerfile.verified"
 mv -- "$base/Dockerfile.verified" "$base/Dockerfile"
 "${dc[@]}" build --quiet desk >/dev/null 2>&1 || { echo DESK_IMAGE_BUILD_FAILED; exit 1; }
-if ! "${dc[@]}" run --rm --no-deps --entrypoint python desk -c 'from desk.api import app_from_env; print("DESK_APP_IMPORT_OK")' 2>/dev/null | grep -Fxq DESK_APP_IMPORT_OK; then
+if ! "${dc[@]}" run --rm --no-deps -T --interactive=false --entrypoint python desk -c 'from desk.api import app_from_env; print("DESK_APP_IMPORT_OK")' </dev/null 2>/dev/null | grep -Fxq DESK_APP_IMPORT_OK; then
   echo DESK_APP_IMPORT_FAILED
   exit 1
 fi
