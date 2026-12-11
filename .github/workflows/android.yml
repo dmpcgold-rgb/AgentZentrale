@@ -111,6 +111,27 @@ jobs:
           # https://docs.cloud.google.com/docs/buildpacks/java#google-cloud-hosted-maven-central-mirror
           test "$(grep -c '^[[:space:]]*mavenCentral()' "$FILE")" -eq 1
           sed -i '/^[[:space:]]*mavenCentral()/i\    maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/"); content { includeGroupByRegex("org[.]jetbrains[.]kotlin([.].*)?") } }' "$FILE"
+          # RN's included build loads upstream formatting tasks even for assembleRelease.
+          # Omit only ktfmt in node_modules; keep the Kotlin compiler, Android tasks and app tests.
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import re
+          root = Path('node_modules/@react-native/gradle-plugin')
+          count = 0
+          for p in root.glob('**/build.gradle.kts'):
+              src = p.read_text()
+              src, aliases = re.subn(r'^ +alias\(libs\.plugins\.ktfmt\)(?:\.apply\(true\))? *\n', '', src, flags=re.M)
+              count += aliases
+              if p == root / 'build.gradle.kts':
+                  src, blocks = re.subn(r'^tasks\.named\("ktfmt(?:Check|Format)"\) \{\n.*?^\}\n', '', src, flags=re.M|re.S)
+                  src, checks = re.subn(r'^allprojects \{ tasks\.withType<com\.ncorti\.ktfmt\.gradle\.tasks\.KtfmtCheckTask>.*?\n', '', src, flags=re.M)
+                  assert blocks == 2 and checks == 1, (blocks, checks)
+              if aliases:
+                  assert not re.search(r'alias\(libs\.plugins\.ktfmt\)|tasks\.named\("ktfmt|com\.ncorti\.ktfmt', src)
+                  p.write_text(src)
+          assert count == 5, count
+          print('Skipped only upstream ktfmt formatting in React Native included build.')
+          PYTHON
           java -version
       - name: Build standalone test APK
         working-directory: android
