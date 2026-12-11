@@ -106,11 +106,11 @@ jobs:
           test -f "$FILE"
           sed -i '/org.gradle.toolchains.foojay-resolver-convention/d' "$FILE"
           # The documented Google Cloud mirror serves the same Central artifacts.
-          # Limit it to JetBrains Kotlin in this included build and resolve it first:
-          # the public Central hosts can rate-limit fresh GitHub runners.
+          # Resolve Central dependencies in this included build via the mirror first:
+          # Kotlin's build statistics plugin also needs Gson and its parent POM.
           # https://docs.cloud.google.com/docs/buildpacks/java#google-cloud-hosted-maven-central-mirror
           test "$(grep -c '^[[:space:]]*mavenCentral()' "$FILE")" -eq 1
-          sed -i '/^[[:space:]]*mavenCentral()/i\    maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/"); content { includeGroupByRegex("org[.]jetbrains[.]kotlin([.].*)?") } }' "$FILE"
+          sed -i '/^[[:space:]]*mavenCentral()/i\    maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/"); }' "$FILE"
           # RN's included build loads upstream formatting tasks even for assembleRelease.
           # Omit only ktfmt in node_modules; keep the Kotlin compiler, Android tasks and app tests.
           python3 - <<'PYTHON'
