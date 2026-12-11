@@ -87,3 +87,19 @@ export function normalizeAgentEdit(draft){
   }
   return result;
 }
+
+const messengerDay=new Intl.DateTimeFormat('de-AT',{timeZone:'Europe/Vienna',dateStyle:'medium'});
+const messengerClock=new Intl.DateTimeFormat('de-AT',{timeZone:'Europe/Vienna',hour:'2-digit',minute:'2-digit'});
+export function messengerRows(events){
+  let previous=null;
+  return events.map(event=>{
+    const actorId=event.payload?.actor==='user'?'user':event.actor;
+    const mine=actorId==='user',date=new Date(event.at??'');
+    const valid=Number.isFinite(date.getTime());
+    const day=valid?messengerDay.format(date):'',time=valid?messengerClock.format(date):'';
+    const newDay=day!==previous?.day;
+    const row={event,actorId,mine,day,time,newDay,showSender:!mine&&(newDay||actorId!==previous?.actorId)};
+    previous=row;
+    return row;
+  });
+}

@@ -2,7 +2,7 @@ name: Build Android Release APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, agentzentrale/chat-tools-1.6.1, agentzentrale/local-workspace-1.6.2, agentzentrale/chat-send-github-1.6.3, agentzentrale/github-projects-1.6.4, agentzentrale/markt-agent-1.6.5, agentzentrale/keyboard-1.6.6, agentzentrale/chat-kurs-1.6.7, agentzentrale/trading-desk-1.6.8, agentzentrale/desk-board-1.6.10, agentzentrale/trading-desk-1.6.15]
+    branches: [main, agentzentrale/chat-tools-1.6.1, agentzentrale/local-workspace-1.6.2, agentzentrale/chat-send-github-1.6.3, agentzentrale/github-projects-1.6.4, agentzentrale/markt-agent-1.6.5, agentzentrale/keyboard-1.6.6, agentzentrale/chat-kurs-1.6.7, agentzentrale/trading-desk-1.6.8, agentzentrale/desk-board-1.6.10, agentzentrale/trading-desk-1.6.16]
     paths:
       - 'trading-desk/**'
       - 'App.js'
@@ -216,32 +216,32 @@ jobs:
           test -n "$APK"
           SIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           mkdir -p artifacts
-          "$SIGNER" sign --ks "$KS" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out artifacts/AgentZentrale-1.6.15-release.apk "$APK"
-          "$SIGNER" verify --verbose --print-certs artifacts/AgentZentrale-1.6.15-release.apk > "$RUNNER_TEMP/az-signer.txt"
+          "$SIGNER" sign --ks "$KS" --ks-type PKCS12 --ks-key-alias "$KEY_ALIAS" --ks-pass env:KS_PASS --key-pass env:KEY_PASS --out artifacts/AgentZentrale-1.6.16-release.apk "$APK"
+          "$SIGNER" verify --verbose --print-certs artifacts/AgentZentrale-1.6.16-release.apk > "$RUNNER_TEMP/az-signer.txt"
           cat "$RUNNER_TEMP/az-signer.txt"
           grep -F 'certificate SHA-256 digest: d66cb2806aafe594e97486aaf98d3ed087cf092250a19ffd501df92e0f9b961d' "$RUNNER_TEMP/az-signer.txt"
           AAPT=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -n 1)
-          "$AAPT" dump badging artifacts/AgentZentrale-1.6.15-release.apk > "$RUNNER_TEMP/az-badging.txt"
-          grep -F "package: name='at.agentzentrale.mobile' versionCode='39' versionName='1.6.15'" "$RUNNER_TEMP/az-badging.txt"
-          "$AAPT" dump resources artifacts/AgentZentrale-1.6.15-release.apk > "$RUNNER_TEMP/az-fcm-resources.txt"
-          "$AAPT" dump xmltree artifacts/AgentZentrale-1.6.15-release.apk AndroidManifest.xml > "$RUNNER_TEMP/az-fcm-manifest.txt"
+          "$AAPT" dump badging artifacts/AgentZentrale-1.6.16-release.apk > "$RUNNER_TEMP/az-badging.txt"
+          grep -F "package: name='at.agentzentrale.mobile' versionCode='40' versionName='1.6.16'" "$RUNNER_TEMP/az-badging.txt"
+          "$AAPT" dump resources artifacts/AgentZentrale-1.6.16-release.apk > "$RUNNER_TEMP/az-fcm-resources.txt"
+          "$AAPT" dump xmltree artifacts/AgentZentrale-1.6.16-release.apk AndroidManifest.xml > "$RUNNER_TEMP/az-fcm-manifest.txt"
           grep -Fq 'string/google_app_id' "$RUNNER_TEMP/az-fcm-resources.txt"
           grep -Fq 'string/gcm_defaultSenderId' "$RUNNER_TEMP/az-fcm-resources.txt"
           grep -Fq 'com.google.android.c2dm.intent.RECEIVE' "$RUNNER_TEMP/az-fcm-manifest.txt"
           rm -f "$RUNNER_TEMP/az-fcm-resources.txt" "$RUNNER_TEMP/az-fcm-manifest.txt"
           echo FIREBASE_ANDROID_NATIVE_RESOURCES_AND_RECEIVER_VERIFIED
-          (cd artifacts && sha256sum AgentZentrale-1.6.15-release.apk > SHA256SUMS.txt)
+          (cd artifacts && sha256sum AgentZentrale-1.6.16-release.apk > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
         with:
-          name: AgentZentrale-Release-1.6.15
+          name: AgentZentrale-Release-1.6.16
           path: |
-            artifacts/AgentZentrale-1.6.15-release.apk
+            artifacts/AgentZentrale-1.6.16-release.apk
             artifacts/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 90
 
   chat-update:
-    if: github.ref == 'refs/heads/agentzentrale/trading-desk-1.6.15'
+    if: github.ref == 'refs/heads/agentzentrale/trading-desk-1.6.16'
     needs: apk
     runs-on: ubuntu-24.04
     timeout-minutes: 18
@@ -252,7 +252,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: AgentZentrale-Release-1.6.15
+          name: AgentZentrale-Release-1.6.16
           path: candidate
       - name: Verify candidate and fetch previous signed build
         shell: bash

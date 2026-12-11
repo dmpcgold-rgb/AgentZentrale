@@ -1,9 +1,10 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {AccessibilityInfo,Alert,Animated,Linking,Pressable,StyleSheet,Switch,Text,TextInput,View,useColorScheme} from 'react-native';
+import {AccessibilityInfo,Alert,Animated,KeyboardAvoidingView,Linking,Modal,Platform,Pressable,ScrollView,StyleSheet,Switch,Text,TextInput,View,useColorScheme,useWindowDimensions} from 'react-native';
+import {SafeAreaProvider,SafeAreaView} from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {DESK_CONNECTION_STATES,deskRequestId} from '../api/desk-v2.js';
 import {useTradingDeskServer} from '../store/deskV2Store.js';
-import {AGENT_STYLE,PAGES,deskMessages,eventText,ledgerNumber,metric,normalizeAgentEdit,normalizedPortfolio,plain,seqArray,stamp,statusText,validCandles,validNum} from '../core/desk-v2-model.js';
+import {AGENT_STYLE,PAGES,deskMessages,eventText,messengerRows,ledgerNumber,metric,normalizeAgentEdit,normalizedPortfolio,plain,seqArray,stamp,statusText,validCandles,validNum} from '../core/desk-v2-model.js';
 import {deskLight,priceLine} from '../core/trading-desk-board.js';
 
 const dark={bg:'#141B2C',tile:'#202A40',paper:'#101725',ink:'#F4F4FA',muted:'#BEC9DF',line:'#405171',purple:'#BAA9FF',
@@ -77,7 +78,7 @@ export default function DeskV2Panel({legacy}){
       {s&&page==='desk'?<DeskRoom {...{...actions,desk,s,agents,queueOkay,focusAgent,networkOkay}}/>:null}
       {s&&page==='dashboard'?<Dashboard {...{colors,s}}/>:null}
       {s&&page==='agents'?<Roles {...{...actions,desk,s,agents,selected,setSelected,actionOkay,messageAgent}}/>:null}
-      {s&&page==='chat'?<Chat {...{colors,desk,agents,target,setTarget,queueOkay:chatOkay}}/>:null}
+      {s?<Chat {...{colors,desk,agents,target,setTarget,queueOkay:chatOkay}} visible={page==='chat'} onClose={()=>setPage('desk')}/>:null}
       {s&&page==='portfolio'?<Portfolio {...{colors,s}}/>:null}
       {s&&page==='history'?<History {...{colors,desk,agents,s}}/>:null}
       {page==='settings'?<Panel title="Desk-Einstellungen" colors={colors}>
@@ -324,32 +325,110 @@ function Roles({colors,desk,s,agents,selected,setSelected,actionOkay,messageAgen
     </>:<Txt colors={colors} muted>Keine Agentendaten vom Server.</Txt>}
   </Panel>;
 }
-function Chat({colors,desk,agents,target,setTarget,queueOkay}){
-  const [draft,setDraft]=useState(''),[count,setCount]=useState(18),pending=useRef(null);
-  const chat=deskMessages(desk.events);
+function Chat({colors,desk,agents,target,setTarget,queueOkay,visible,onClose}){
+  const [draft,setDraft]=useState(''),[count,setCount]=useState(24),[pick,setPick]=useState(false);
+  const [atEnd,setAtEnd]=useState(true),[sending,setSending]=useState(false);
+  const pending=useRef(null),locked=useRef(false),follow=useRef(true),scroll=useRef(null);
+  const {width}=useWindowDimensions();
+  const chat=useMemo(()=>deskMessages(desk.events),[desk.events]);
+  const rows=useMemo(()=>messengerRows(chat.slice(-count)),[chat,count]);
   const recipient=agents.some(a=>a.id===target)?target:'all';
+  const displayName=recipient==='all'?'Alle':roleOf(recipient,agents).name;
+  const jump=animated=>scroll.current?.scrollToEnd({animated});
+  useEffect(()=>{
+    if(visible){follow.current=true;setAtEnd(true);const t=setTimeout(()=>jump(false),120);return()=>clearTimeout(t);}
+    setPick(false);
+  },[visible]);
   async function send(){
     const text=draft.trim();
-    if(!text||!queueOkay)return;
+    if(!text||!queueOkay||locked.current)return;
     const same=pending.current?.text===text&&pending.current?.target===recipient;
     const intent=same?pending.current:{text,target:recipient,id:deskRequestId()};
-    pending.current=intent;
-    if(await desk.command('chat',intent.text,intent.target,intent.id)){
-      setDraft(old=>old.trim()===intent.text?'':old);pending.current=null;
-    }
+    pending.current=intent;locked.current=true;setSending(true);
+    try{
+      if(await desk.command('chat',intent.text,intent.target,intent.id)){
+        setDraft(old=>old.trim()===intent.text?'':old);pending.current=null;
+        follow.current=true;setAtEnd(true);jump(true);
+      }
+    }finally{locked.current=false;setSending(false);}
   }
-  return <Panel title="Gruppenchat" colors={colors}>
-    <Txt colors={colors} muted>Nachrichten kommen aus dem Serverprotokoll. Kein erfundener Agentendialog.</Txt>
-    {!chat.length?<Txt colors={colors} muted>Noch keine gespeicherten Nachrichten.</Txt>:null}
-    {chat.length>count?<Btn {...{colors}} label="Ältere Nachrichten zeigen" onPress={()=>setCount(count+18)}/>:null}
-    {chat.slice(-count).map(e=><Event key={e.seq} {...{colors,e,agents}}/>)}
-    <View style={st.tabs}>{[{id:'all',name:'Alle'},...agents].map(a=><Btn key={a.id} {...{colors}} label={a.name}
-      selected={recipient===a.id} onPress={()=>setTarget(a.id)}/>)}</View>
-    <Field {...{colors}} label="Nachricht an #trading-desk" value={draft} onChangeText={v=>setDraft(v.slice(0,1000))}
-      maxLength={1000} returnKeyType="send" onSubmitEditing={()=>void send()}/>
-    <Btn {...{colors}} label="Nachricht senden" disabled={!queueOkay||!draft.trim()} onPress={()=>void send()}/>
-    {!queueOkay?<Txt colors={colors} muted>Schreibzugriff pausiert, bis der laufende Server mit Warteschlange wieder bestätigt ist.</Txt>:null}
-  </Panel>;
+  const compact=width<360;
+  const own=colors===dark?'#18483F':'#DBF0DF';
+  return <Modal visible={visible} animationType="none" presentationStyle="fullScreen" onRequestClose={onClose}>
+    <SafeAreaProvider><SafeAreaView style={[st.messenger,{backgroundColor:colors.paper}]}>
+    <KeyboardAvoidingView style={st.messenger}
+      behavior={Platform.OS==='ios'?'padding':undefined}>
+      <View style={[st.messengerHeader,{backgroundColor:colors.bg,borderColor:colors.line}]}>
+        <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Zurück zum Trading-Desk" style={st.chatIcon}>
+          <Txt colors={colors} bold style={st.chatArrow}>‹</Txt></Pressable>
+        <View style={st.chatTitle}>
+          <Text accessibilityRole="header" style={[st.chatHeading,{color:colors.ink}]}>Gruppenchat</Text>
+          <Txt colors={colors} muted style={st.chatMeta}>Trading-Desk · {agents.length} Agenten</Txt>
+        </View>
+        <Pressable onPress={()=>setPick(v=>!v)} accessibilityRole="button" accessibilityLabel="Empfänger auswählen"
+          accessibilityState={{expanded:pick}} style={[st.chatPicker,{borderColor:colors.line}]}>
+          <Txt colors={colors} bold numberOfLines={1}>{displayName} ▾</Txt>
+        </Pressable>
+      </View>
+      {pick?<View style={[st.chatRecipients,{backgroundColor:colors.bg,borderColor:colors.line}]}>
+        {[{id:'all',name:'Alle'},...agents].map(a=><Btn key={a.id} {...{colors}} label={a.name}
+          selected={recipient===a.id} onPress={()=>{setTarget(a.id);setPick(false);}}/>)}
+      </View>:null}
+      <View style={st.chatBody}>
+        <ScrollView ref={scroll} style={st.messenger} contentContainerStyle={st.chatContent}
+          keyboardShouldPersistTaps="handled" scrollEventThrottle={32}
+          maintainVisibleContentPosition={{minIndexForVisible:1}}
+          onContentSizeChange={()=>{if(follow.current)jump(false);}}
+          onScroll={({nativeEvent:n})=>{
+            const near=n.contentSize.height-n.layoutMeasurement.height-n.contentOffset.y<80;
+            follow.current=near;setAtEnd(near);
+          }}>
+          <View style={st.chatHistory}>
+            {chat.length>count?<Pressable accessibilityRole="button" onPress={()=>{follow.current=false;setCount(count+24);}} style={st.chatHistoryButton}>
+              <Txt colors={colors} muted style={st.chatMeta}>Ältere Nachrichten zeigen</Txt>
+            </Pressable>:null}
+          </View>
+          {!rows.length?<Txt colors={colors} muted style={st.chatEmpty}>Noch keine Nachrichten.{queueOkay?' Schreib den Agenten.':''}</Txt>:null}
+          {rows.map(({event:e,actorId,mine,day,time,newDay,showSender})=>{
+            const actor=roleOf(actorId,agents);
+            return <View key={e.seq}>
+              {newDay&&day?<View style={st.chatDay}><Txt colors={colors} muted style={st.chatMeta}>{day}</Txt></View>:null}
+              <View style={[st.chatLine,mine&&st.chatMine]}>
+                {!mine?<View style={st.chatAvatarSlot}>{showSender?<View style={[st.avatar,{backgroundColor:colorOf(actor)}]}>
+                  <Robot color="#FFFFFF"/></View>:null}</View>:null}
+                <View style={[st.chatBubble,{backgroundColor:mine?own:colors.tile},mine?st.chatBubbleMine:st.chatBubbleOther]}>
+                  {showSender?<Txt colors={colors} bold style={st.chatName}>{actor.name}</Txt>:null}
+                  <Txt colors={colors}>{eventText(e)||plain(e.type,'Desk-Ereignis')}</Txt>
+                  <View style={st.chatFoot}>
+                    <Txt colors={colors} muted style={st.chatMeta}>{[statusText(e.status),time].filter(Boolean).join(' · ')}</Txt>
+                  </View>
+                </View>
+              </View>
+            </View>;
+          })}
+        </ScrollView>
+        {!atEnd?<Pressable onPress={()=>{follow.current=true;setAtEnd(true);jump(true);}} accessibilityRole="button"
+          accessibilityLabel="Zu den neuesten Nachrichten" style={[st.chatJump,{backgroundColor:colors.tile,borderColor:colors.line}]}>
+          <Txt colors={colors} bold>↓</Txt>
+        </Pressable>:null}
+      </View>
+      <View style={[st.chatComposer,{backgroundColor:colors.bg,borderColor:colors.line}]}>
+        {!queueOkay?<Txt colors={colors} muted style={st.chatMeta}>Senden gerade nicht verfügbar.</Txt>:null}
+        <View style={st.chatInputRow}>
+          <TextInput value={draft} onChangeText={setDraft} maxLength={1000}
+            returnKeyType="send" onSubmitEditing={()=>void send()} blurOnSubmit={false}
+            accessibilityLabel="Nachricht schreiben" placeholder={compact?'Nachricht':'Nachricht schreiben'}
+            placeholderTextColor={colors.muted} style={[st.input,st.chatInput,{color:colors.ink,backgroundColor:colors.paper,borderColor:colors.line}]}/>
+          <Pressable disabled={!queueOkay||!draft.trim()||sending} accessibilityRole="button" accessibilityLabel="Nachricht senden"
+            accessibilityState={{disabled:!queueOkay||!draft.trim()||sending}}
+            onPress={()=>void send()} style={[st.chatSend,{backgroundColor:own,opacity:!queueOkay||!draft.trim()||sending ? .48 : 1}]}>
+            <Txt colors={colors} bold style={st.chatSendIcon}>➤</Txt>
+          </Pressable>
+        </View>
+      </View>
+    </KeyboardAvoidingView>
+    </SafeAreaView></SafeAreaProvider>
+  </Modal>;
 }
 function Event({colors,e,agents}){
   const actor=roleOf(e.payload?.actor==='user'?'user':e.actor,agents);
@@ -499,6 +578,23 @@ const st=StyleSheet.create({
   desks:{gap:5,flexDirection:'row',flexWrap:'wrap',justifyContent:'space-between'},
   desk:{width:'31.8%',gap:4,minHeight:85,borderWidth:1,borderRadius:8,padding:5,alignItems:'center',justifyContent:'center'},
   monitor:{width:'95%',alignItems:'center',borderWidth:1,borderRadius:4,padding:2},
+  messenger:{flex:1},
+  messengerHeader:{flexDirection:'row',alignItems:'center',gap:6,paddingHorizontal:10,paddingVertical:7,borderBottomWidth:1},
+  chatIcon:{width:44,minHeight:44,justifyContent:'center',alignItems:'center'},
+  chatArrow:{fontSize:35,lineHeight:39},chatTitle:{flex:1,minWidth:0},chatHeading:{fontSize:18,fontWeight:'800'},
+  chatPicker:{maxWidth:'42%',minHeight:44,justifyContent:'center',borderRadius:20,borderWidth:1,paddingHorizontal:10},
+  chatRecipients:{flexDirection:'row',flexWrap:'wrap',gap:5,padding:8,borderBottomWidth:1},
+  chatBody:{flex:1},chatContent:{gap:5,paddingHorizontal:10,paddingBottom:10,flexGrow:1},
+  chatHistory:{alignItems:'center',minHeight:1},chatHistoryButton:{minHeight:44,paddingHorizontal:12,justifyContent:'center'},
+  chatEmpty:{alignSelf:'center',paddingTop:20},chatDay:{alignItems:'center',marginTop:8,marginBottom:6},
+  chatLine:{flexDirection:'row',gap:5,alignItems:'flex-start'},chatMine:{justifyContent:'flex-end'},
+  chatAvatarSlot:{width:29,minHeight:26},chatBubble:{maxWidth:'82%',paddingHorizontal:10,paddingVertical:6,borderRadius:14,gap:2,flexShrink:1},
+  chatBubbleMine:{borderBottomRightRadius:4},chatBubbleOther:{borderTopLeftRadius:4},chatName:{fontSize:13,lineHeight:17},
+  chatFoot:{alignItems:'flex-end'},chatMeta:{fontSize:11,lineHeight:15},
+  chatJump:{position:'absolute',right:12,bottom:9,width:44,height:44,borderRadius:22,borderWidth:1,alignItems:'center',justifyContent:'center'},
+  chatComposer:{paddingHorizontal:9,paddingVertical:7,borderTopWidth:1,gap:3},
+  chatInputRow:{flexDirection:'row',alignItems:'center',gap:7},chatInput:{flex:1,minWidth:0,borderRadius:22,paddingHorizontal:14},
+  chatSend:{width:48,height:48,borderRadius:24,justifyContent:'center',alignItems:'center'},chatSendIcon:{fontSize:19,lineHeight:24},
   bubble:{borderRadius:8,padding:7,gap:3},
   pixelLine:{flexDirection:'row'},
   avatar:{borderRadius:6,padding:4},
