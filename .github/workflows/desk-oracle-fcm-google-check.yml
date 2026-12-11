@@ -1,0 +1,37 @@
+name: Classify Oracle Firebase authorization error
+permissions:
+  contents: read
+concurrency:
+  group: oracle-agentzentrale-deploy
+  cancel-in-progress: false
+jobs:
+  read-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+    - uses: actions/checkout@v4
+    - name: Read only the FCM validation category
+      shell: bash
+      env:
+        ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+        ORACLE_USER: ${{ secrets.ORACLE_USER }}
+        ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+        ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+      run: |
+        set -euo pipefail
+        umask 077
+        if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+          echo ORACLE_ACCESS_NOT_CONFIGURED; exit 1
+        fi
+        tmp=$(mktemp -d)
+        trap 'rm -rf -- "$tmp"' EXIT
+        printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+        printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+        if ! timeout 50 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -s' < trading-desk/ops/diagnose-desk-fcm-google.sh > "$tmp/report" 2> "$tmp/error"; then echo GOOGLE_VALIDATION_CHECK_FAILED; exit 1; fi
+        grep -Ex '(FCM_AUTH_FAILED|FCM_DRY_OK|FCM_API_DISABLED|FCM_MISSING_SEND_PERMISSION|FCM_SCOPE_INSUFFICIENT|FCM_DENIED_OTHER|FCM_OTHER_HTTP_[0-9]{3})' "$tmp/report"
+'on':
+  push:
+    branches:
+    - agentzentrale/oracle-fcm-google-check
+    paths:
+    - .github/workflows/desk-oracle-fcm-google-check.yml
