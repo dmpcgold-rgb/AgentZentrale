@@ -2,6 +2,7 @@ import {validateControl,enqueueControl,controlResult} from './oracle-control.mjs
 import {readHostStatus} from './oracle-status.mjs';
 import {readBookingReport} from './oracle-report.mjs';
 /** Self-hosted single-user gateway. No third-party API secret ever goes into the APK. */
+import { createTradingDeskMonitor } from './trading-desk-monitor.mjs';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { Buffer } from 'node:buffer';
@@ -19,7 +20,7 @@ const MAX_FILE = 25_000;
 const MAX_PROMPT = 1800;
 const MAX_PROPOSALS = 25;
 
-export function createAgentHandler({ env = process.env, fetchImpl = fetch, now = Date.now, proposals = new Map(), westbahn = createWestbahn(), browser = createBrowser({env}), review=null } = {}) {
+export function createAgentHandler({ env = process.env, fetchImpl = fetch, now = Date.now, proposals = new Map(), westbahn = createWestbahn(), browser = createBrowser({env}), review=null, tradingMonitor=null } = {}) {
   const attempts = new Map();
   let dailyUsage = { day: '', count: 0 };
   const configuredToken = env.AGENTZENTRALE_ACCESS_TOKEN || '';
@@ -110,6 +111,10 @@ export function createAgentHandler({ env = process.env, fetchImpl = fetch, now =
       rateLimit();
       const route = new URL(req.url, 'http://localhost');
       const is = (method, path) => req.method === method && route.pathname === path;
+      if (is('GET', '/market/desk')) {
+        if(!tradingMonitor?.enabled)throw new ApiError(503,'Trading-Desk-Überwachung nicht aktiviert.');
+        return write(res,200,tradingMonitor.snapshot());
+      }
       if (is('GET', '/health')) return write(res, 200, { online: true, aiEnabled: aiEnabled(), githubReadEnabled: true, githubWriteEnabled: githubWritable(), version: '1.5.0' });
       if (is('POST', '/oracle/control')) {
         if(env.ORACLE_CONTROL_ENABLED!=='1'||!env.ORACLE_CONTROL_INBOX||!env.ORACLE_CONTROL_OUT)throw new ApiError(503,'Host-Steuerung nicht aktiviert.');
@@ -485,7 +490,12 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     // Booking attempts remain disabled without a verified checkout adapter.
     setInterval(() => westbahn.tick().catch(e =>
       console.error('WESTbahn-Zeitplan:',e.message)),30_000).unref();
-    createServer(createAgentHandler({westbahn,browser,review})).listen(port,host,
+    const tradingMonitor=createTradingDeskMonitor({
+      enabled:process.env.MARKET_DESK_ENABLED==='1',file:process.env.MARKET_DESK_STATE||'./data/trading-desk.json',
+      onError:message=>console.error(message),
+    });
+    tradingMonitor.start();
+    createServer(createAgentHandler({westbahn,browser,review,tradingMonitor})).listen(port,host,
       ()=>console.log(`AgentZentrale Gateway läuft auf ${host}:${port}`));
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

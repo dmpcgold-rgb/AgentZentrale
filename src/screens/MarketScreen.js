@@ -5,6 +5,8 @@ import { ActionButton, Body, Card, Heading, Muted, styles } from '../components/
 import { savedMarket, updateMarket } from '../store/marketStore.js';
 import { marketAlertsEnabled, setMarketAlerts } from '../store/marketBackground.js';
 import { T } from '../theme.js';
+import TradingDeskPanel from './TradingDeskPanel.js';
+import {useRemote} from '../store/RemoteContext.js';
 
 const precision={index:2,points:2,usd:2,bps:2,fx:4};
 const fmt=(n,d=2)=>Number.isFinite(n)?Number(n).toLocaleString('de-AT',{minimumFractionDigits:d,maximumFractionDigits:d}):'–';
@@ -44,6 +46,8 @@ function Quote({row,feed,offline}){
   </Card>;
 }
 export default function MarketScreen({route}){
+  const remote=useRemote();
+  const [server,setServer]=useState(null);
   const [tab,setTab]=useState(route.params?.view==='news'?'news':'market'),[report,setReport]=useState(null),
     [loading,setLoading]=useState(true),[alerts,setAlerts]=useState(false),[saving,setSaving]=useState(false),
     [notice,setNotice]=useState(''),[expanded,setExpanded]=useState(false),[showPrefs,setShowPrefs]=useState(false);
@@ -64,6 +68,20 @@ export default function MarketScreen({route}){
     void refresh();
     return ()=>{alive.current=false;};
   },[]);
+  useEffect(()=>{
+    if(tab!=='desk'||!remote.connected){setServer(null);return;}
+    let current=true;
+    async function readDesk(){
+      try{
+        const result=await remote.request('/market/desk',{timeoutMs:4500});
+        if(current)setServer(Number.isFinite(Date.parse(result?.checkedAt))&&Array.isArray(result?.desks)
+          && Array.isArray(result?.history)?result:null);
+      }catch{if(current)setServer(null);}
+    }
+    void readDesk();
+    const timer=setInterval(readDesk,60_000);
+    return ()=>{current=false;clearInterval(timer);};
+  },[tab,remote.config]);
   async function toggle(){
     setSaving(true);
     try{const result=await setMarketAlerts(!alerts);if(alive.current)setAlerts(result);}
@@ -78,9 +96,9 @@ export default function MarketScreen({route}){
     <Heading subtitle="Öffentliche Daten · kein Handel">Markt und Welt</Heading>
     <Muted style={{marginBottom:10}}>Kurse sind Schluss- oder Referenzwerte, keine Live-Notierungen. Das Gerät fragt die öffentlichen Quellen direkt ab.</Muted>
     <View style={s.tabs}>
-      {[['market','Märkte'],['news','Weltnachrichten']].map(([key,title])=><Pressable key={key} accessibilityRole="tab" accessibilityLabel={title}
+      {[['market','Märkte'],['desk','Trading-Desk'],['news','Weltnachrichten']].map(([key,title])=><Pressable key={key} accessibilityRole="tab" accessibilityLabel={title}
         accessibilityState={{selected:tab===key}} onPress={()=>{setTab(key);setExpanded(false);}} style={[s.tab,tab===key&&s.active]}>
-        <Text style={{color:tab===key?T.accent:T.text,fontWeight:'800'}}>{title}</Text>
+        <Text style={{color:tab===key?T.accent:T.text,fontWeight:'800',textAlign:'center'}}>{title}</Text>
       </Pressable>)}
     </View>
     <View style={[s.between,{marginBottom:12}]}>
@@ -89,6 +107,7 @@ export default function MarketScreen({route}){
     </View>
     {notice?<Card><Body>{notice}</Body></Card>:null}
     {offline.length?<Muted style={{marginBottom:9}}>{offline.length} Quellen/Datensätze nicht erreichbar oder unvollständig. Alte Werte sind als gespeichert markiert.</Muted>:null}
+    {tab==='desk'?<TradingDeskPanel report={report} server={server}/>:<>
     <Text accessibilityRole="header" style={[styles.itemTitle,{marginBottom:8}]}>{tab==='market'?'Kursüberblick':'Aktuelle Meldungen'}</Text>
     {tab==='market'?(marketRows.length?marketRows.slice(0,expanded?marketRows.length:shortCount).map(row=>{
       const feed=MARKET_FEEDS.find(f=>f.id===row.id);
@@ -106,6 +125,7 @@ export default function MarketScreen({route}){
     {availableCount>shortCount?<ActionButton secondary
       title={expanded?'Weniger anzeigen':tab==='market'?'Weitere Marktindikatoren':'Weitere Meldungen'}
       onPress={()=>setExpanded(!expanded)} style={{marginBottom:12}}/>:null}
+    </>}
     <Card>
       <ActionButton title={alerts?'Warnungen · an':'Warnungen · aus'} icon="notifications-outline" secondary onPress={()=>setShowPrefs(!showPrefs)}/>
       {showPrefs?<View><Muted style={{marginVertical:8}}>Optional: starke Marktbewegungen und offizielle Zinsbeschlüsse. Android prüft im Hintergrund nach seinen Akku- und Netzregeln. Keine Meldungen zwischen 22 und 7 Uhr.</Muted>
@@ -120,7 +140,7 @@ const s=StyleSheet.create({
   between:{flexDirection:'row',alignItems:'center',gap:10,justifyContent:'space-between',flexWrap:'wrap'},
   value:{color:T.text,fontSize:19,fontWeight:'900'},
   tabs:{flexDirection:'row',gap:8,marginBottom:12},
-  tab:{flex:1,alignItems:'center',justifyContent:'center',minHeight:46,backgroundColor:T.surface2,borderWidth:1,borderColor:T.line,borderRadius:12},
+  tab:{flex:1,alignItems:'center',justifyContent:'center',minHeight:46,padding:4,backgroundColor:T.surface2,borderWidth:1,borderColor:T.line,borderRadius:12},
   active:{borderColor:T.accent},
   metricRow:{flexDirection:'row',flexWrap:'wrap',gap:7,marginVertical:10},
   metric:{flexGrow:1,flexBasis:73,padding:7,borderRadius:8,backgroundColor:T.surface2},
