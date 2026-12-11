@@ -1,0 +1,60 @@
+name: Trading Desk Oracle passive recurrence proof
+on:
+  push:
+    branches: ['ops/trading-desk-oracle']
+    paths: ['.github/workflows/trading-desk-oracle-verify.yml']
+permissions:
+  contents: read
+concurrency:
+  group: trading-desk-oracle
+  cancel-in-progress: false
+jobs:
+  read-worker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check second server scan without refreshing it
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$ORACLE_HOST" && test -n "$ORACLE_SSH_KEY" && test -n "$ORACLE_KNOWN_HOSTS"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+          if ! timeout 125 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -s' >"$tmp/status" 2>"$tmp/error" <<'REMOTE'
+          set +x
+          set -euo pipefail
+          worker=agentzentrale-trading-desk-readonly
+          gateway=agentzentrale-agentzentrale-1
+          [[ "$(docker inspect -f '{{.State.Status}} {{.HostConfig.RestartPolicy.Name}} {{.RestartCount}}' "$worker")" == 'running unless-stopped 0' ]]
+          systemctl is-active --quiet westbahn-booking.timer && echo WESTBAHN_TIMER_ACTIVE
+          [[ "$(docker inspect -f '{{.State.Status}}' "$gateway")" == running ]] && echo EXISTING_GATEWAY_RUNNING
+          [[ "$(curl -sS --max-time 6 -o /dev/null -w '%{http_code}' http://127.0.0.1:8798/market/desk)" == 401 ]] && echo PRIVATE_AUTH_REQUIRED
+          python3 - "$(docker inspect -f '{{.State.StartedAt}}' "$worker")" <<'PY'
+          import json,sys,datetime
+          d=json.load(open('/opt/agentzentrale-trading-desk/state/desk.json'))
+          dt=lambda v:datetime.datetime.fromisoformat(v.replace('Z','+00:00'))
+          checked=dt(d['checkedAt'])
+          live=datetime.datetime.now(datetime.timezone.utc)
+          age=(live-checked).total_seconds()
+          past_start=(checked-dt(sys.argv[1])).total_seconds()
+          assert len(d['desks'])==4 and all(len(x['roles'])==6 for x in d['desks'])
+          assert 0<=age<1200
+          assert past_start>=895
+          print("SECOND_AUTOMATIC_SCAN_CONFIRMED")
+          print("LATEST_SCAN_UTC="+checked.isoformat(timespec='seconds'))
+          print("MARKET_ROWS="+str(len(d['report']['rows'])))
+          print("NEWS_ITEMS="+str(len(d['report']['news'])))
+          print("MISSING_FEEDS="+str(len(d['report']['unavailable'])))
+          PY
+          REMOTE
+          then echo 'Passive check found no confirmed recurring scan.'; exit 1; fi
+          grep -Ex '(WESTBAHN_TIMER_ACTIVE|EXISTING_GATEWAY_RUNNING|PRIVATE_AUTH_REQUIRED|SECOND_AUTOMATIC_SCAN_CONFIRMED|LATEST_SCAN_UTC=[0-9T:+-]+|MARKET_ROWS=[0-9]+|NEWS_ITEMS=[0-9]+|MISSING_FEEDS=[0-9]+)' "$tmp/status"
+          grep -qx SECOND_AUTOMATIC_SCAN_CONFIRMED "$tmp/status"
