@@ -1,4 +1,4 @@
-"""Verify signed 1.6.9 → 1.6.10, real IME geometry and market navigation."""
+"""Verify signed 1.6.10 → 1.6.11, real IME geometry and market navigation."""
 import re
 import subprocess as sp
 import time
@@ -150,16 +150,27 @@ def keyboard_regression(tail_marker):
 
 
 adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.9-release.apk")
+assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.10-release.apk")
 before = uid()
 launch()
 chat("Aufgabe: Markt Regression", use_enter=False)
 label("Aufgaben-Agent · Gespeichert")
 time.sleep(1)
 adb("shell", "am", "force-stop", PKG)
-assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.10-release.apk")
+assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.11-release.apk")
 assert before == uid()
 launch()
+label("Deine Übersicht", seek_recent=False)
+for tile in ("Markt und Welt", "GitHub-Agent", "WESTbahn", "Verlauf", "Einstellungen öffnen"):
+    label(tile, seek_recent=False)
+tap("Schnellbefehle", seek_recent=False)
+label("Was soll ich erledigen?")
+tap("Chat")
+label("Chat-Eingabefeld", edit=True)
+tap("Start")
+label("Deine Übersicht", seek_recent=False)
+tap("Chat")
+print("PASS: cold app start opens the compact dashboard; tools are visible before scrolling; quick commands and Chat remain available.")
 chat("Was steht an?")
 label("Offene Aufgaben")
 label("Markt Regression")

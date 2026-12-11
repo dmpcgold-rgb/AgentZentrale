@@ -21,13 +21,13 @@ import SettingsScreen from './src/screens/SettingsScreen';
 
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
-const icons = { Zentrale: 'ellipsis-horizontal-outline', KI: 'chatbubbles-outline', Aufgaben: 'checkbox-outline', Freigaben: 'shield-checkmark-outline' };
+const icons = { Zentrale: 'home-outline', KI: 'chatbubbles-outline', Aufgaben: 'checkbox-outline', Freigaben: 'shield-checkmark-outline' };
 const appTheme = { ...DarkTheme, colors: { ...DarkTheme.colors, background: T.bg, card: T.surface, text: T.text, border: T.line, primary: T.accent } };
 
 function Tabs() {
   const { bottom } = useSafeAreaInsets();
   const bottomPadding = Math.max(10, bottom);
-  return <Tab.Navigator initialRouteName="KI" screenOptions={({ route }) => ({
+  return <Tab.Navigator initialRouteName="Zentrale" screenOptions={({ route }) => ({
     headerShown: false,
     tabBarActiveTintColor: T.accent,
     tabBarInactiveTintColor: T.muted,
@@ -36,10 +36,10 @@ function Tabs() {
     tabBarStyle: { backgroundColor: T.surface, borderTopColor: T.line, height: 60 + bottomPadding, paddingTop: 8, paddingBottom: bottomPadding },
     tabBarIcon: ({ color, size }) => <Ionicons name={icons[route.name]} size={size} color={color} />
   })}>
+    <Tab.Screen name="Zentrale" component={HubScreen} options={{ title: 'Start' }} />
     <Tab.Screen name="KI" component={ChatScreen} options={{ title: 'Chat', tabBarHideOnKeyboard: true }} />
     <Tab.Screen name="Aufgaben" component={TasksScreen} />
     <Tab.Screen name="Freigaben" component={ApprovalsScreen} />
-    <Tab.Screen name="Zentrale" component={HubScreen} options={{ title: 'Mehr' }} />
   </Tab.Navigator>;
 }
 

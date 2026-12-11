@@ -1,6 +1,6 @@
 import { SafeAreaView } from 'react-native-safe-area-context';
 import React, { useState } from 'react';
-import { Alert, Keyboard, ScrollView, Text, TextInput, View, Pressable } from 'react-native';
+import { Alert, Keyboard, ScrollView, Text, TextInput, View, Pressable, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { AGENTS } from '../core/engine';
 import { useData } from '../store/DataContext';
@@ -10,6 +10,11 @@ import { ActionButton, Body, Card, Heading, Muted, Section, styles } from '../co
 const examples = ['Aufgabe Rechnungen prüfen', 'Notiz Ideen für mein Projekt', 'Recherchiere Android Sicherheit', 'E-Mail Anfrage zum Angebot', 'Termin Besprechung am Freitag'];
 export default function HubScreen({ navigation }) {
   const { data, submitCommand, apply, storageError } = useData();
+  const [panel, setPanel] = useState(null);
+  const { width, fontScale } = useWindowDimensions();
+  const twoColumns = width >= 320 && fontScale <= 1.25;
+  const toggle = key => setPanel(current => current === key ? null : key);
+  const go = key => navigation.getParent()?.navigate(key);
   const [command, setCommand] = useState('');
   const [feedback, setFeedback] = useState(null);
   const openCount = data.tasks.filter(t => !t.done).length;
@@ -30,10 +35,9 @@ export default function HubScreen({ navigation }) {
   return <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: T.bg }}>
     <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
       <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
-        <View>
-          <Text style={{ color: T.accent, fontWeight: '800', letterSpacing: 1.8, fontSize: 11 }}>DEINE AGENTEN-ZENTRALE</Text>
+        <View style={{ flex: 1, paddingRight: 10 }}>
           <Text style={styles.pageTitle}>AgentZentrale</Text>
-          <Muted>Lokale Aufgaben + Oracle-Server</Muted>
+          <Muted>Deine Übersicht</Muted>
         </View>
         <Pressable onPress={() => navigation.getParent()?.navigate('Einstellungen')} accessibilityRole="button" accessibilityLabel="Einstellungen öffnen" style={{ padding: 12, backgroundColor: T.surface, borderRadius: 15, minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }}>
           <Ionicons name="settings-outline" color={T.text} size={24} />
@@ -41,10 +45,22 @@ export default function HubScreen({ navigation }) {
       </View>
 
       {storageError ? <Card style={{ borderColor: T.red }}><Body style={{ color: T.red }}>{storageError}</Body></Card> : null}
-      <View style={{ flexDirection: 'row', gap: 10 }}>
-        <Card style={{ flex: 1 }}><Muted>Offene Aufgaben</Muted><Text style={{ color: T.text, fontSize: 28, fontWeight: '900' }}>{openCount}</Text></Card>
-        <Card style={{ flex: 1 }}><Muted>Freigaben</Muted><Text style={{ color: T.accent, fontSize: 28, fontWeight: '900' }}>{pendingCount}</Text></Card>
+      <View style={{ flexDirection: twoColumns ? 'row' : 'column', gap: 8, marginBottom: 8 }}>
+        <Tile title="Offene Aufgaben" icon="checkbox-outline" count={openCount} onPress={() => navigation.navigate('Aufgaben')} />
+        <Tile title="Freigaben" icon="shield-checkmark-outline" count={pendingCount} onPress={() => navigation.navigate('Freigaben')} />
       </View>
+      <Text accessibilityRole="header" style={[styles.itemTitle, { marginVertical: 8 }]}>Agenten & Werkzeuge</Text>
+      {[[['Markt und Welt', 'trending-up-outline', 'Markt'], ['GitHub-Agent', 'code-slash-outline', 'GitHub']],
+        [['WESTbahn', 'train-outline', 'WESTbahn'], ['Verlauf', 'time-outline', 'Verlauf']]].map(row =>
+        <View key={row[0][2]} style={{ flexDirection: twoColumns ? 'row' : 'column', gap: 8, marginBottom: 8 }}>
+          {row.map(([title, icon, key]) => <Tile key={key} title={title} icon={icon} onPress={() => go(key)} />)}
+        </View>)}
+      <View style={{ gap: 6, marginTop: 6 }}>
+        <PanelButton title="Schnellbefehle" expanded={panel === 'commands'} onPress={() => toggle('commands')} />
+        <PanelButton title={`Notizen (${data.notes.length})`} expanded={panel === 'notes'} onPress={() => toggle('notes')} />
+        <PanelButton title="Agentenübersicht" expanded={panel === 'agents'} onPress={() => toggle('agents')} />
+      </View>
+      {panel === 'commands' ? <>
       <Card style={{ marginTop: 4, borderColor: T.accent }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9, marginBottom: 8 }}>
           <Ionicons name="sparkles-outline" size={23} color={T.accent} />
@@ -63,16 +79,6 @@ export default function HubScreen({ navigation }) {
       </Card>
 
       <Section>
-        <Heading subtitle="Verbinde dich mit spezialisierten Agenten">Online-Agenten</Heading>
-        <View style={{ gap: 9 }}>
-          <ActionButton title="KI-Chat öffnen" icon="chatbubbles-outline" onPress={() => navigation.navigate('KI')} />
-          <ActionButton title="Markt und Welt öffnen" secondary icon="trending-up-outline" onPress={() => navigation.getParent()?.navigate('Markt')} />
-          <ActionButton title="GitHub-Agent öffnen" secondary icon="code-slash-outline" onPress={() => navigation.getParent()?.navigate('GitHub')} />
-          <ActionButton title="WESTbahn Live-Bericht öffnen" secondary icon="train-outline" onPress={() => navigation.getParent()?.navigate('WESTbahn')} />
-          <ActionButton title="Aktionsverlauf" secondary icon="time-outline" onPress={() => navigation.getParent()?.navigate('Verlauf')} />
-        </View>
-      </Section>
-      <Section>
         <Heading subtitle="Antippen, um einen Beispielbefehl einzusetzen">Schnellbefehle</Heading>
         <View style={{ gap: 8 }}>
           {examples.map(ex => <Pressable key={ex} onPress={() => { setCommand(ex); setFeedback(null); }} accessibilityRole="button" accessibilityLabel={`Befehl einsetzen: ${ex}`} style={{ backgroundColor: T.surface2, padding: 13, borderRadius: 13, borderColor: T.line, borderWidth: 1, minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 9 }}>
@@ -82,7 +88,8 @@ export default function HubScreen({ navigation }) {
         </View>
       </Section>
 
-      <Section>
+      </> : null}
+      {panel === 'agents' ? <Section>
         <Heading subtitle="Aktuelle Funktionen und geplante Erweiterungen">Spezialisierte Agenten</Heading>
         {AGENTS.map(agent => <Card key={agent.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           <View style={{ width: 42, height: 42, borderRadius: 13, backgroundColor: T.surface2, justifyContent: 'center', alignItems: 'center' }}>
@@ -94,15 +101,37 @@ export default function HubScreen({ navigation }) {
           </View>
           <Text style={{ color: agent.active ? T.accent : T.orange, fontSize: 12, fontWeight: '700' }}>{agent.active && ['ai','code'].includes(agent.id) ? 'Server' : agent.active ? 'Lokal' : 'Später'}</Text>
         </Card>)}
-      </Section>
+      </Section> : null}
 
-      <Section>
+      {panel === 'notes' ? <Section>
         <Heading subtitle="Nur lokal auf deinem Gerät">Deine letzten Notizen</Heading>
         {data.notes.length === 0 ? <Muted>Noch keine Notizen. Probiere „Notiz …“.</Muted> : data.notes.slice(0, 5).map(n => <Card key={n.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           <Body style={{ flex: 1 }}>{n.content}</Body>
           <Pressable accessibilityRole="button" accessibilityLabel="Notiz löschen" onPress={() => deleteNote(n)} style={{ minHeight: 48, minWidth: 48, justifyContent: 'center', alignItems: 'center' }}><Ionicons name="trash-outline" color={T.red} size={19}/></Pressable>
         </Card>)}
-      </Section>
+      </Section> : null}
     </ScrollView>
   </SafeAreaView>;
 }
+
+
+function Tile({title, icon, count, onPress}) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={count === undefined ? title : `${title}: ${count}`} onPress={onPress}
+    style={({pressed}) => [tile, {flex: 1, minHeight: 62, paddingHorizontal: 10, paddingVertical: 8, opacity: pressed ? .7 : 1}]}>
+    <Ionicons name={icon} size={20} color={T.accent} />
+    <View style={{flex: 1, minWidth: 0}}>
+      {count !== undefined ? <Text style={{color: T.text, fontSize: 22, fontWeight: '900'}}>{count}</Text> : null}
+      <Text style={{color: T.text, fontSize: 14, fontWeight: '700'}}>{title}</Text>
+    </View>
+  </Pressable>;
+}
+
+function PanelButton({title, expanded, onPress}) {
+  return <Pressable accessibilityRole="button" accessibilityLabel={title} accessibilityState={{expanded}} onPress={onPress}
+    style={({pressed}) => [tile, {minHeight: 48, paddingHorizontal: 12, paddingVertical: 6, borderColor: expanded ? T.accent : T.line, opacity: pressed ? .7 : 1}]}>
+    <Text style={[styles.itemTitle, {flex: 1, fontSize: 14}]}>{title}</Text>
+    <Ionicons name={expanded ? 'chevron-up-outline' : 'chevron-down-outline'} size={18} color={T.muted} />
+  </Pressable>;
+}
+
+const tile = {flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderColor: T.line, borderRadius: 13, backgroundColor: T.surface};

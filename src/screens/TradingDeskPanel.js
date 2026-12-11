@@ -53,8 +53,8 @@ export default function TradingDeskPanel({report,server}){
         <View style={s.bubble}>
           <Pressable accessibilityRole="button" accessibilityState={{expanded:active===i}} onPress={()=>setActive(active===i?null:i)} style={s.roleButton}>
             <Text style={[s.role,{color:palette[i]}]}>{role.label} · {role.state}</Text>
-            <Text style={s.paperCopy}>{role.detail}</Text>
-            {role.url||i===1&&brief.news.length?<Text style={s.paperLink}>{active===i?'Quellen schließen':'Quellen anzeigen'}</Text>:null}
+            {active===i?<Text style={s.paperCopy}>{role.detail}</Text>:null}
+            <Text style={s.paperLink}>{active===i?'Details schließen':'Details anzeigen'}</Text>
           </Pressable>
           {active===i&&role.url?<Pressable accessibilityRole="link" onPress={()=>open(role.url)} style={s.link}>
             <Text style={s.paperLink}>Kursquelle öffnen</Text></Pressable>:null}
