@@ -2,6 +2,7 @@ import {validateControl,enqueueControl,controlResult} from './oracle-control.mjs
 import {readHostStatus} from './oracle-status.mjs';
 import {readBookingReport} from './oracle-report.mjs';
 /** Self-hosted single-user gateway. No third-party API secret ever goes into the APK. */
+import { createViennaWatchlist } from './vienna-watchlist.mjs';
 import { createTradingDeskMonitor } from './trading-desk-monitor.mjs';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -492,7 +493,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
       console.error('WESTbahn-Zeitplan:',e.message)),30_000).unref();
     const tradingMonitor=createTradingDeskMonitor({
       enabled:process.env.MARKET_DESK_ENABLED==='1',file:process.env.MARKET_DESK_STATE||'./data/trading-desk.json',
-      onError:message=>console.error(message),
+      onError:message=>console.error(message),watchlist:createViennaWatchlist(),
     });
     tradingMonitor.start();
     createServer(createAgentHandler({westbahn,browser,review,tradingMonitor})).listen(port,host,

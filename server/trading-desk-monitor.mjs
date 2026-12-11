@@ -6,7 +6,7 @@ import {DESK_MARKETS,tradingDesk} from '../src/core/trading-desk.js';
 const EVERY=15*60_000, MAX_FILE=250_000;
 const empty=()=>({checkedAt:null,desks:[],history:[],report:null});
 export function createTradingDeskMonitor({enabled=false,file='./data/trading-desk.json',collect=collectMarkets,
-  now=()=>new Date(),interval=EVERY,onError=()=>{}}={}){
+  now=()=>new Date(),interval=EVERY,onError=()=>{},watchlist=null}={}){
   let pending,timer,ready,current=empty();
   const startRead=()=>ready??=(async()=>{
     try{
@@ -22,7 +22,10 @@ export function createTradingDeskMonitor({enabled=false,file='./data/trading-des
     pending=(async()=>{
       await startRead();
       const clock=now();
-      const report=await collect({now:clock,previous:current.report});
+      const [report,assets]=await Promise.all([
+        collect({now:clock,previous:current.report}),
+        watchlist?.check().catch(()=>null),
+      ]);
       const desks=DESK_MARKETS.map(f=>tradingDesk(report,f.id,{now:clock}));
       const history=current.history.map(item=>{
         if(item.review)return item;
@@ -33,7 +36,7 @@ export function createTradingDeskMonitor({enabled=false,file='./data/trading-des
       for(const d of desks)if(d.asOf&&d.last>0&&d.roles[4].state!=='Blockiert'&&
         !history.some(h=>h.id===d.id&&h.asOf===d.asOf))
         history.push({id:d.id,asOf:d.asOf,last:d.last,verdict:d.verdict});
-      const next={checkedAt:clock.toISOString(),desks,history:history.slice(-80),report};
+      const next={checkedAt:clock.toISOString(),desks,history:history.slice(-80),report,watchlist:assets??null};
       const data=JSON.stringify(next);
       if(data.length>MAX_FILE)throw Error('Trading-Desk-Daten zu groß.');
       await mkdir(dirname(file),{recursive:true,mode:0o700});
@@ -46,7 +49,7 @@ export function createTradingDeskMonitor({enabled=false,file='./data/trading-des
     return pending;
   }
   function snapshot(){
-    return {checkedAt:current.checkedAt,desks:current.desks,history:current.history,intervalMinutes:interval/60_000};
+    return {checkedAt:current.checkedAt,desks:current.desks,history:current.history,watchlist:current.watchlist??null,intervalMinutes:interval/60_000};
   }
   function start(){
     if(!enabled||timer)return;

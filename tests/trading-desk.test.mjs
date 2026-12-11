@@ -21,14 +21,12 @@ test('high volatility vetoes a fresh positive simulation',()=>{
   const strong=[{...rows[0],volume:200,volumeBaseline:100},{...rows[1],last:32}];
   assert.equal(tradingDesk({rows:strong},'NASDAQCOM',{now}).verdict,'LASSEN');
 });
-test('demo is explicit, never uses news or links as evidence, and never modifies data',()=>{
-  const original=JSON.stringify(rows);
-  const desk=tradingDesk({rows},'ATX',{now,demo:true});
-  assert.equal(desk.verdict,'KAUFEN');
-  assert.equal(desk.demo,true);
-  assert.equal(desk.roles[0].url,null);
-  assert.equal(desk.candidates.length,0);
-  assert.equal(JSON.stringify(rows),original);
+test('empty data never returns a synthetic instrument or positive signal',()=>{
+  const desk=tradingDesk(null,'ATX',{now});
+  assert.equal(desk.id,'ATX');
+  assert.equal(desk.last,null);
+  assert.deepEqual(desk.points,[]);
+  assert.equal(desk.verdict,'WARTEN');
 });
 test('fresh economic news needs approved host, timestamp, and available feed',()=>{
   const date='2026-12-11T12:00:00Z';

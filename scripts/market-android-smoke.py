@@ -1,4 +1,4 @@
-"""Verify signed 1.6.7 → 1.6.8, real IME geometry and market navigation."""
+"""Verify signed 1.6.8 → 1.6.9, real IME geometry and market navigation."""
 import re
 import subprocess as sp
 import time
@@ -150,14 +150,14 @@ def keyboard_regression(tail_marker):
 
 
 adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.7-release.apk")
+assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.8-release.apk")
 before = uid()
 launch()
 chat("Aufgabe: Markt Regression", use_enter=False)
 label("Aufgaben-Agent · Gespeichert")
 time.sleep(1)
 adb("shell", "am", "force-stop", PKG)
-assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.8-release.apk")
+assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.9-release.apk")
 assert before == uid()
 launch()
 chat("Was steht an?")
@@ -191,13 +191,15 @@ label("Markt und Welt")
 label("Öffentliche Daten · kein Handel")
 print("PASS: verified signed Android update, unchanged UID, preserved task, actual Enter opening market and news, both tabs.")
 
-# The deterministic demo verifies behavior independent of source outages.
+
 tap("Trading-Desk")
-label("Demo-Szenario")
-tap("Demo-Szenario")
-label("NOVA · Demo")
-label("Desk-Urteil: KAUFEN")
-label("Sechs Rollen")
-tap("Skeptiker")
-label("Skeptiker · KAUFEN")
-print("PASS: Trading-Desk opens with six roles, labelled demo and skeptical verdict, without order execution.")
+label("Indizes")
+tap("Aktien")
+label("Aktien-Watchlist")
+label("Name oder ISIN suchen")
+tap("ETFs")
+label("ETF-Watchlist")
+label("Name oder ISIN suchen")
+adb("shell", "uiautomator", "dump", "/sdcard/az-ui.xml")
+assert "Demo-Szenario" not in adb("exec-out", "cat", "/sdcard/az-ui.xml")
+print("PASS: Aktien and ETFs have searchable watchlists in the signed APK and no demo selector.")
