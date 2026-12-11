@@ -1,0 +1,45 @@
+name: Trading Desk Oracle isolated preflight
+on:
+  push:
+    branches: ['ops/trading-desk-oracle']
+    paths: ['.github/workflows/trading-desk-oracle.yml']
+permissions:
+  contents: read
+concurrency:
+  group: trading-desk-oracle
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Read existing private service capabilities
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$ORACLE_HOST" && test -n "$ORACLE_SSH_KEY" && test -n "$ORACLE_KNOWN_HOSTS"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+          if ! timeout 125 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -s' >"$tmp/status" 2>"$tmp/error" <<'REMOTE'
+          set +x
+          set -euo pipefail
+          command -v node >/dev/null && printf 'RUNTIME_NODE=%s\n' "$(node -p 'process.versions.node.split(".")[0]')" || echo RUNTIME_NODE=missing
+          command -v docker >/dev/null && echo DOCKER=present || echo DOCKER=missing
+          systemctl is-active --quiet tailscaled && echo TAILSCALE=active || echo TAILSCALE=not-active
+          cfg="$(tailscale serve status --json)"
+          printf '%s' "$cfg" | python3 -c 'import json,sys; raw=sys.stdin.read(); d=json.loads(raw or "{}"); web=d.get("Web",{}); roots=[v.get("Handlers",{}).get("/",{}).get("Proxy","") for k,v in web.items() if k.endswith(":443")]; occupied=any(k.startswith("/market") for v in web.values() for k in v.get("Handlers",{})); print("TLS_ROOT_COUNT="+str(len([x for x in roots if x.startswith("http://127.0.0.1:") or x.startswith("http://localhost:")]))); print("DESK_ROUTE="+("occupied" if occupied else "free")); print("FUNNEL="+("enabled" if any(d.get("AllowFunnel",{}).values()) else "off"))'
+          if ( ss -ltn | awk '{print $4}' | grep -Eq ':8798$' ); then echo LOCAL_PORT=occupied; else echo LOCAL_PORT=free; fi
+          systemctl is-active --quiet westbahn-booking.timer && echo WESTBAHN_TIMER=active || echo WESTBAHN_TIMER=not-active
+          curl -sS --max-time 8 -o /dev/null -w 'FRED_STATUS=%{http_code}\n' 'https://fred.stlouisfed.org/graph/fredgraph.csv?id=NASDAQCOM' || true
+          curl -sS --max-time 8 -o /dev/null -w 'NEWS_STATUS=%{http_code}\n' 'https://www.tagesschau.de/wirtschaft/index~rss2.xml' || true
+          REMOTE
+          then echo 'Private preflight failed without changes.'; exit 1; fi
+          grep -Ex '(RUNTIME_NODE=([0-9]+|missing)|DOCKER=(present|missing)|TAILSCALE=(active|not-active)|TLS_ROOT_COUNT=[0-9]+|DESK_ROUTE=(occupied|free)|FUNNEL=(enabled|off)|LOCAL_PORT=(occupied|free)|WESTBAHN_TIMER=(active|not-active)|FRED_STATUS=[0-9]{3}|NEWS_STATUS=[0-9]{3})' "$tmp/status"
