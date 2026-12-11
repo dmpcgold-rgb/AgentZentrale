@@ -1,0 +1,6 @@
+.git
+.test-deps
+__pycache__
+*.db
+.env*
+secrets

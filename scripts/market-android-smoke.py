@@ -1,4 +1,4 @@
-"""Verify signed 1.6.11 → 1.6.12, real IME geometry and market navigation."""
+"""Verify signed 1.6.11 → 1.6.13, real IME geometry and market navigation."""
 import re
 import subprocess as sp
 import time
@@ -157,7 +157,7 @@ chat("Aufgabe: Markt Regression", use_enter=False)
 label("Aufgaben-Agent · Gespeichert")
 time.sleep(1)
 adb("shell", "am", "force-stop", PKG)
-assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.12-release.apk")
+assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.13-release.apk")
 assert before == uid()
 launch()
 label("Deine Übersicht", seek_recent=False)
@@ -204,7 +204,14 @@ print("PASS: verified signed Android update, unchanged UID, preserved task, actu
 
 
 tap("Trading-Desk")
+label("Trading-Desk-Server nicht eingerichtet")
+label("Private Desk-HTTPS-Adresse")
+adb("shell", "uiautomator", "dump", "/sdcard/az-unconnected-desk.xml")
+unconnected = adb("exec-out", "cat", "/sdcard/az-unconnected-desk.xml")
+assert "Gesamtvermögen" not in unconnected and "Desk-Urteil:" not in unconnected
+tap("Bisherige Marktübersicht öffnen")
 label("Indizes")
+print("PASS: real Trading-Desk entry safely shows disconnected v2 setup and legacy navigation.")
 tap("Aktien")
 label("Aktien-Watchlist")
 label("Name oder ISIN suchen")

@@ -6,6 +6,7 @@ import { savedMarket, updateMarket } from '../store/marketStore.js';
 import { marketAlertsEnabled, setMarketAlerts } from '../store/marketBackground.js';
 import { T } from '../theme.js';
 import TradingDeskPanel from './TradingDeskPanel.js';
+import DeskV2Panel from './DeskV2Panel.js';
 import {useRemote} from '../store/RemoteContext.js';
 
 const precision={index:2,points:2,usd:2,bps:2,fx:4};
@@ -107,7 +108,7 @@ export default function MarketScreen({route}){
     </View>
     {notice?<Card><Body>{notice}</Body></Card>:null}
     {offline.length?<Muted style={{marginBottom:9}}>{offline.length} Quellen/Datensätze nicht erreichbar oder unvollständig. Alte Werte sind als gespeichert markiert.</Muted>:null}
-    {tab==='desk'?<TradingDeskPanel report={report} server={server}/>:<>
+    {tab==='desk'?<DeskV2Panel legacy={<TradingDeskPanel report={report} server={server}/>}/>:<>
     <Text accessibilityRole="header" style={[styles.itemTitle,{marginBottom:8}]}>{tab==='market'?'Kursüberblick':'Aktuelle Meldungen'}</Text>
     {tab==='market'?(marketRows.length?marketRows.slice(0,expanded?marketRows.length:shortCount).map(row=>{
       const feed=MARKET_FEEDS.find(f=>f.id===row.id);
