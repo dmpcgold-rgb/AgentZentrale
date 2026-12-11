@@ -1,0 +1,46 @@
+name: Connect private Trading Desk route
+permissions:
+  contents: read
+concurrency:
+  group: oracle-agentzentrale-deploy
+  cancel-in-progress: false
+jobs:
+  repair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+    - uses: actions/checkout@v4
+    - name: Add and verify one private Tailscale path
+      shell: bash
+      env:
+        ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+        ORACLE_USER: ${{ secrets.ORACLE_USER }}
+        ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+        ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+      run: |
+        set -euo pipefail
+        umask 077
+        if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+          echo ORACLE_ACCESS_NOT_CONFIGURED; exit 1
+        fi
+        tmp=$(mktemp -d)
+        trap 'rm -rf -- "$tmp"' EXIT
+        printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+        printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+        cp trading-desk/ops/enable-private-desk-route.sh "$tmp/remote.sh"
+        bash -n "$tmp/remote.sh"
+        if ! timeout 360 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -c '"'"'set -eu; umask 077; f=$(mktemp); cat >"$f"; set +e; bash "$f" </dev/null; code=$?; rm -f -- "$f"; exit "$code"'"'"'' < "$tmp/remote.sh" > "$tmp/report" 2> "$tmp/error"; then
+          grep -Ex 'DESK_ROUTE_[A-Z_]+|EXISTING_AGENT_AND_WESTBAHN_UNCHANGED' "$tmp/report" || true
+          echo DESK_ROUTE_FAILED
+          exit 1
+        fi
+        grep -Ex '(DESK_ROUTE_HTTPS_AUTH_VERIFIED|DESK_ROUTE_PRIVATE_CONFIG_VERIFIED|EXISTING_AGENT_AND_WESTBAHN_UNCHANGED)' "$tmp/report"
+        for marker in DESK_ROUTE_HTTPS_AUTH_VERIFIED DESK_ROUTE_PRIVATE_CONFIG_VERIFIED EXISTING_AGENT_AND_WESTBAHN_UNCHANGED; do
+          grep -Fxq "$marker" "$tmp/report"
+        done
+'on':
+  push:
+    branches:
+    - agentzentrale/oracle-private-desk-route
+    paths:
+    - .github/workflows/desk-oracle-private-desk-route.yml
