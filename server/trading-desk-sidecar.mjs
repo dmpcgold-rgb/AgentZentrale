@@ -1,5 +1,6 @@
 import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
+import {createViennaWatchlist} from './vienna-watchlist.mjs';
 import {createTradingDeskMonitor} from './trading-desk-monitor.mjs';
 
 export function createDeskSidecar({gateway,monitor,fetcher=globalThis.fetch}){
@@ -24,8 +25,8 @@ export function createDeskSidecar({gateway,monitor,fetcher=globalThis.fetch}){
   });
 }
 if(process.argv[1]&&pathToFileURL(process.argv[1]).href===import.meta.url){
-  const monitor=createTradingDeskMonitor({enabled:true,file:process.env.MARKET_DESK_STATE,
+  const monitor=createTradingDeskMonitor({enabled:true,watchlist:createViennaWatchlist(),file:process.env.MARKET_DESK_STATE,
     onError:msg=>console.error(msg)});
   const service=createDeskSidecar({gateway:process.env.DOT_MARKET_GATEWAY,monitor});
-  service.listen(8798,'127.0.0.1',()=>monitor.start());
+  service.listen(8799,'127.0.0.1',()=>monitor.start());
 }
