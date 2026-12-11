@@ -1,4 +1,4 @@
-"""Verify signed 1.6.11 → 1.6.15, real IME geometry and market navigation."""
+"""Verify signed upgrade from 1.6.11, real IME geometry and market navigation."""
 from pathlib import Path
 import re
 import subprocess as sp
@@ -18,10 +18,26 @@ def launch():
 
 def label(needle, *, edit=False, seek_recent=True):
     seen = []
+    launcher_recovered = False
     for attempt in range(12):
         try:
             adb("shell", "uiautomator", "dump", "/sdcard/az-ui.xml")
             root = ET.fromstring(adb("exec-out", "cat", "/sdcard/az-ui.xml"))
+            # A sporadic emulator-only Quickstep ANR blocks the foreground app.
+            # Close only that system dialog once and still require the real screen.
+            if needle == "Deine Übersicht" and not launcher_recovered and any(
+                n.get("package") == "android" and n.get("text") == "Quickstep isn't responding"
+                for n in root.iter("node")
+            ):
+                close = next((n for n in root.iter("node")
+                              if n.get("package") == "android" and n.get("text") == "Close app"), None)
+                if close is not None:
+                    x1, y1, x2, y2 = bounds(close)
+                    adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+                    launcher_recovered = True
+                    print("RECOVERED_EMULATOR_QUICKSTEP_DIALOG")
+                    launch()
+                    continue
             for node in root.iter("node"):
                 text = node.get("text", "")
                 desc = node.get("content-desc", "")
