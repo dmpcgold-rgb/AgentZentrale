@@ -1,4 +1,5 @@
 import React from 'react';
+import {View} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { NavigationContainer, DarkTheme } from '@react-navigation/native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -10,7 +11,7 @@ import { RemoteProvider } from './src/store/RemoteContext';
 import ChatScreen from './src/screens/ChatScreen';
 import MarketScreen from './src/screens/MarketScreen';
 import GitHubScreen from './src/screens/GitHubScreen';
-import { T } from './src/theme';
+import { T, accents, toolAccent } from './src/theme';
 import HubScreen from './src/screens/HubScreen';
 import OracleStatusScreen from './src/screens/OracleStatusScreen';
 import WestbahnScreen from './src/screens/WestbahnScreen';
@@ -34,7 +35,12 @@ function Tabs() {
     tabBarLabelStyle: { fontSize: 11, fontWeight: '700' },
     tabBarItemStyle: { minHeight: 52 },
     tabBarStyle: { backgroundColor: T.surface, borderTopColor: T.line, height: 60 + bottomPadding, paddingTop: 8, paddingBottom: bottomPadding },
-    tabBarIcon: ({ color, size }) => <Ionicons name={icons[route.name]} size={size} color={color} />
+    tabBarIcon: ({ color, size, focused }) => {
+      const paint=accents[toolAccent[route.name]]??accents.mint;
+      return <View style={{width:49,height:30,borderRadius:15,alignItems:'center',justifyContent:'center',backgroundColor:focused?paint.bg:'transparent'}}>
+        <Ionicons name={icons[route.name]} size={Math.min(size,21)} color={focused?paint.ink:color} />
+      </View>;
+    }
   })}>
     <Tab.Screen name="Zentrale" component={HubScreen} options={{ title: 'Start' }} />
     <Tab.Screen name="KI" component={ChatScreen} options={{ title: 'Chat', tabBarHideOnKeyboard: true }} />
@@ -49,7 +55,7 @@ export default function App() {
     <DataProvider>
       <RemoteProvider>
       <NavigationContainer theme={appTheme}>
-        <Stack.Navigator screenOptions={{ headerStyle: { backgroundColor: T.surface }, headerTintColor: T.text, contentStyle: { backgroundColor: T.bg } }}>
+        <Stack.Navigator screenOptions={{ headerTitleStyle:{fontWeight:'800'}, headerStyle: { backgroundColor: T.surface }, headerTintColor: T.text, contentStyle: { backgroundColor: T.bg } }}>
           <Stack.Screen name="Haupt" component={Tabs} options={{ headerShown: false }} />
           <Stack.Screen name="Markt" component={MarketScreen} options={{ title: "Markt-Agent" }} />
           <Stack.Screen name="GitHub" component={GitHubScreen} options={{ title: "GitHub-Agent" }} />

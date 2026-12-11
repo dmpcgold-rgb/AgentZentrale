@@ -43,15 +43,15 @@ export function Screen({ children }) {
 }
 export const styles = StyleSheet.create({
   card: { backgroundColor: T.surface, borderRadius: T.radius, borderWidth: 1, borderColor: T.line, padding: 16, marginBottom: 10 },
-  heading: { color: T.text, fontWeight: '800', fontSize: 20, marginBottom: 4 },
+  heading: { color: T.text, fontWeight: '800', fontSize: 21, marginBottom: 4 },
   body: { color: T.text, fontSize: 15, lineHeight: 23 },
   muted: { color: T.muted, fontSize: 13, lineHeight: 20 },
-  button: { minHeight: 50, backgroundColor: T.accent, borderRadius: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, gap: 8 },
+  button: { minHeight: 50, backgroundColor: T.accent, borderRadius: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, gap: 8 },
   secondary: { backgroundColor: T.surface2, borderWidth: 1, borderColor: T.line },
   danger: { backgroundColor: '#8A3037' },
   buttonLabel: { color: T.accentText, fontWeight: '800', fontSize: 15 },
   input: { backgroundColor: T.surface2, borderWidth: 1, borderColor: T.line, borderRadius: 14, color: T.text, padding: 15, fontSize: 15, minHeight: 52 },
-  page: { paddingHorizontal: 17, paddingTop: 20, paddingBottom: 30 },
+  page: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 30 },
   pageTitle: { color: T.text, fontSize: 27, fontWeight: '900', marginBottom: 6 },
   itemTitle: { color: T.text, fontSize: 16, fontWeight: '700' }
 });

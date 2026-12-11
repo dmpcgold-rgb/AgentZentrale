@@ -95,19 +95,19 @@ export default function MarketScreen({route}){
   const shortCount=tab==='market'?4:6;
   return <ScrollView contentContainerStyle={styles.page}>
     <Heading subtitle="Öffentliche Daten · kein Handel">Markt und Welt</Heading>
-    <Muted style={{marginBottom:10}}>Kurse sind Schluss- oder Referenzwerte, keine Live-Notierungen. Das Gerät fragt die öffentlichen Quellen direkt ab.</Muted>
+    {tab!=='desk'?<Muted style={{marginBottom:10}}>Kurse sind Schluss- oder Referenzwerte, keine Live-Notierungen. Das Gerät fragt die öffentlichen Quellen direkt ab.</Muted>:null}
     <View style={s.tabs}>
       {[['market','Märkte'],['desk','Trading-Desk'],['news','Weltnachrichten']].map(([key,title])=><Pressable key={key} accessibilityRole="tab" accessibilityLabel={title}
         accessibilityState={{selected:tab===key}} onPress={()=>{setTab(key);setExpanded(false);}} style={[s.tab,tab===key&&s.active]}>
         <Text style={{color:tab===key?T.accent:T.text,fontWeight:'800',textAlign:'center'}}>{title}</Text>
       </Pressable>)}
     </View>
-    <View style={[s.between,{marginBottom:12}]}>
+    {tab!=='desk'?<><View style={[s.between,{marginBottom:12}]}>
       <Muted style={{flex:1}}>{loading?'Daten werden geprüft …':'Letzte Abfrage: '+timestamp(report?.checkedAt)+' (Wien)'}</Muted>
       <ActionButton title="Aktualisieren" icon="refresh-outline" disabled={loading} secondary onPress={()=>void refresh(true)} />
     </View>
     {notice?<Card><Body>{notice}</Body></Card>:null}
-    {offline.length?<Muted style={{marginBottom:9}}>{offline.length} Quellen/Datensätze nicht erreichbar oder unvollständig. Alte Werte sind als gespeichert markiert.</Muted>:null}
+    {offline.length?<Muted style={{marginBottom:9}}>{offline.length} Quellen/Datensätze nicht erreichbar oder unvollständig. Alte Werte sind als gespeichert markiert.</Muted>:null}</>:null}
     {tab==='desk'?<DeskV2Panel legacy={<TradingDeskPanel report={report} server={server}/>}/>:<>
     <Text accessibilityRole="header" style={[styles.itemTitle,{marginBottom:8}]}>{tab==='market'?'Kursüberblick':'Aktuelle Meldungen'}</Text>
     {tab==='market'?(marketRows.length?marketRows.slice(0,expanded?marketRows.length:shortCount).map(row=>{
@@ -127,13 +127,13 @@ export default function MarketScreen({route}){
       title={expanded?'Weniger anzeigen':tab==='market'?'Weitere Marktindikatoren':'Weitere Meldungen'}
       onPress={()=>setExpanded(!expanded)} style={{marginBottom:12}}/>:null}
     </>}
-    <Card>
+    {tab!=='desk'?<Card>
       <ActionButton title={alerts?'Warnungen · an':'Warnungen · aus'} icon="notifications-outline" secondary onPress={()=>setShowPrefs(!showPrefs)}/>
       {showPrefs?<View><Muted style={{marginVertical:8}}>Optional: starke Marktbewegungen und offizielle Zinsbeschlüsse. Android prüft im Hintergrund nach seinen Akku- und Netzregeln. Keine Meldungen zwischen 22 und 7 Uhr.</Muted>
       <ActionButton title={alerts?'Hintergrundwarnungen ausschalten':'Hintergrundwarnungen einschalten'} secondary
         icon={alerts?'notifications-off-outline':'notifications-outline'} disabled={saving} onPress={()=>void toggle()}/>
       </View>:null}
-    </Card>
+    </Card>:null}
     <Muted>Auswahl großer Indizes und öffentlicher Quellen. Kein vollständiger Scan aller Einzelaktien, keine Anlageempfehlung.</Muted>
   </ScrollView>;
 }

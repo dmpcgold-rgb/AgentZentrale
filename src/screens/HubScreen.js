@@ -4,7 +4,7 @@ import { Alert, Keyboard, ScrollView, Text, TextInput, View, Pressable, useWindo
 import { Ionicons } from '@expo/vector-icons';
 import { AGENTS } from '../core/engine';
 import { useData } from '../store/DataContext';
-import { T } from '../theme';
+import { T, accents, toolAccent } from '../theme';
 import { ActionButton, Body, Card, Heading, Muted, Section, styles } from '../components/Kit';
 
 const examples = ['Aufgabe Rechnungen prüfen', 'Notiz Ideen für mein Projekt', 'Recherchiere Android Sicherheit', 'E-Mail Anfrage zum Angebot', 'Termin Besprechung am Freitag'];
@@ -34,9 +34,13 @@ export default function HubScreen({ navigation }) {
 
   return <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: T.bg }}>
     <ScrollView contentContainerStyle={styles.page} keyboardShouldPersistTaps="handled">
-      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 18 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingHorizontal: 12, paddingVertical: 10,
+        marginBottom: 12, borderRadius: 20, backgroundColor: '#222940' }}>
+        <View accessible={false} style={{width:42,height:42,borderRadius:15,backgroundColor:accents.mint.bg,alignItems:'center',justifyContent:'center'}}>
+          <Ionicons name="sparkles" size={23} color={accents.mint.ink} />
+        </View>
         <View style={{ flex: 1, paddingRight: 10 }}>
-          <Text style={styles.pageTitle}>AgentZentrale</Text>
+          <Text accessibilityRole="header" style={[styles.pageTitle,{fontSize:24,marginBottom:1}]}>AgentZentrale</Text>
           <Muted>Deine Übersicht</Muted>
         </View>
         <Pressable onPress={() => navigation.getParent()?.navigate('Einstellungen')} accessibilityRole="button" accessibilityLabel="Einstellungen öffnen" style={{ padding: 12, backgroundColor: T.surface, borderRadius: 15, minWidth: 48, minHeight: 48, alignItems: 'center', justifyContent: 'center' }}>
@@ -46,14 +50,14 @@ export default function HubScreen({ navigation }) {
 
       {storageError ? <Card style={{ borderColor: T.red }}><Body style={{ color: T.red }}>{storageError}</Body></Card> : null}
       <View style={{ flexDirection: twoColumns ? 'row' : 'column', gap: 8, marginBottom: 8 }}>
-        <Tile title="Offene Aufgaben" icon="checkbox-outline" count={openCount} onPress={() => navigation.navigate('Aufgaben')} />
-        <Tile title="Freigaben" icon="shield-checkmark-outline" count={pendingCount} onPress={() => navigation.navigate('Freigaben')} />
+        <Tile title="Offene Aufgaben" icon="checkbox-outline" palette="mint" count={openCount} onPress={() => navigation.navigate('Aufgaben')} />
+        <Tile title="Freigaben" icon="shield-checkmark-outline" palette="peach" count={pendingCount} onPress={() => navigation.navigate('Freigaben')} />
       </View>
       <Text accessibilityRole="header" style={[styles.itemTitle, { marginVertical: 8 }]}>Agenten & Werkzeuge</Text>
       {[[['Markt und Welt', 'trending-up-outline', 'Markt'], ['GitHub-Agent', 'code-slash-outline', 'GitHub']],
         [['WESTbahn', 'train-outline', 'WESTbahn'], ['Verlauf', 'time-outline', 'Verlauf']]].map(row =>
         <View key={row[0][2]} style={{ flexDirection: twoColumns ? 'row' : 'column', gap: 8, marginBottom: 8 }}>
-          {row.map(([title, icon, key]) => <Tile key={key} title={title} icon={icon} onPress={() => go(key)} />)}
+          {row.map(([title, icon, key]) => <Tile key={key} title={title} icon={icon} palette={toolAccent[key]} onPress={() => go(key)} />)}
         </View>)}
       <View style={{ gap: 6, marginTop: 6 }}>
         <PanelButton title="Schnellbefehle" expanded={panel === 'commands'} onPress={() => toggle('commands')} />
@@ -91,16 +95,16 @@ export default function HubScreen({ navigation }) {
       </> : null}
       {panel === 'agents' ? <Section>
         <Heading subtitle="Aktuelle Funktionen und geplante Erweiterungen">Spezialisierte Agenten</Heading>
-        {AGENTS.map(agent => <Card key={agent.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-          <View style={{ width: 42, height: 42, borderRadius: 13, backgroundColor: T.surface2, justifyContent: 'center', alignItems: 'center' }}>
-            <Ionicons name={agent.icon} size={22} color={agent.active ? T.accent : T.muted}/>
+        {AGENTS.map(agent => {const paint=accents[toolAccent[agent.id]]??accents.blue;return <Card key={agent.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <View style={{ width: 42, height: 42, borderRadius: 15, backgroundColor: paint.bg, justifyContent: 'center', alignItems: 'center' }}>
+            <Ionicons name={agent.icon} size={22} color={agent.active ? paint.ink : T.muted}/>
           </View>
           <View style={{ flex: 1 }}>
             <Text style={styles.itemTitle}>{agent.name}</Text>
             <Muted>{agent.description}</Muted>
           </View>
           <Text style={{ color: agent.active ? T.accent : T.orange, fontSize: 12, fontWeight: '700' }}>{agent.active && ['ai','code'].includes(agent.id) ? 'Server' : agent.active ? 'Lokal' : 'Später'}</Text>
-        </Card>)}
+        </Card>;})}
       </Section> : null}
 
       {panel === 'notes' ? <Section>
@@ -115,12 +119,15 @@ export default function HubScreen({ navigation }) {
 }
 
 
-function Tile({title, icon, count, onPress}) {
+function Tile({title, icon, count, palette, onPress}) {
+  const paint=accents[palette]??accents.blue;
   return <Pressable accessibilityRole="button" accessibilityLabel={count === undefined ? title : `${title}: ${count}`} onPress={onPress}
     style={({pressed}) => [tile, {flex: 1, minHeight: 62, paddingHorizontal: 10, paddingVertical: 8, opacity: pressed ? .7 : 1}]}>
-    <Ionicons name={icon} size={20} color={T.accent} />
+    <View accessible={false} style={{width:34,height:34,borderRadius:11,backgroundColor:paint.bg,alignItems:'center',justifyContent:'center'}}>
+      <Ionicons name={icon} size={18} color={paint.ink} />
+    </View>
     <View style={{flex: 1, minWidth: 0}}>
-      {count !== undefined ? <Text style={{color: T.text, fontSize: 22, fontWeight: '900'}}>{count}</Text> : null}
+      {count !== undefined ? <Text style={{color: paint.ink, fontSize: 22, fontWeight: '900'}}>{count}</Text> : null}
       <Text style={{color: T.text, fontSize: 14, fontWeight: '700'}}>{title}</Text>
     </View>
   </Pressable>;
@@ -134,4 +141,4 @@ function PanelButton({title, expanded, onPress}) {
   </Pressable>;
 }
 
-const tile = {flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderColor: T.line, borderRadius: 13, backgroundColor: T.surface};
+const tile = {flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderColor: T.line, borderRadius: 17, backgroundColor: T.surface};

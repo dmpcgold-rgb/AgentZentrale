@@ -1,5 +1,6 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {AccessibilityInfo,Alert,Animated,KeyboardAvoidingView,Linking,Modal,Platform,Pressable,ScrollView,StyleSheet,Switch,Text,TextInput,View,useColorScheme,useWindowDimensions} from 'react-native';
+import {Ionicons} from '@expo/vector-icons';
 import {SafeAreaProvider,SafeAreaView} from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {DESK_CONNECTION_STATES,deskRequestId} from '../api/desk-v2.js';
@@ -7,12 +8,23 @@ import {useTradingDeskServer} from '../store/deskV2Store.js';
 import {AGENT_STYLE,PAGES,deskMessages,eventText,messengerRows,ledgerNumber,metric,normalizeAgentEdit,normalizedPortfolio,plain,seqArray,stamp,statusText,validCandles,validNum} from '../core/desk-v2-model.js';
 import {deskLight,priceLine} from '../core/trading-desk-board.js';
 
-const dark={bg:'#141B2C',tile:'#202A40',paper:'#101725',ink:'#F4F4FA',muted:'#BEC9DF',line:'#405171',purple:'#BAA9FF',
+const dark={bg:'#1A2033',tile:'#252D45',paper:'#101322',ink:'#F4F5FF',muted:'#BFCBE1',line:'#3B4966',purple:'#CDADFF',
   green:'#63D9A5',red:'#FF909E',yellow:'#F4D783'};
-const light={bg:'#F7F1E6',tile:'#FFFDF7',paper:'#FFFFFF',ink:'#202634',muted:'#545D71',line:'#D9D5CA',purple:'#524398',
+const light={bg:'#F4F3FA',tile:'#FFFFFF',paper:'#ECECF5',ink:'#22253A',muted:'#525D73',line:'#CACDE0',purple:'#554184',
   green:'#136B49',red:'#AB343F',yellow:'#725023'};
 const appearanceKey='agentzentrale.desk.v2.appearance';
-const bits=['0001000','0001000','0111110','1101011','1111111','0100010'];
+const roleDesign={
+  scanner:{color:'#78B9FF',icon:'scan-outline',detail:'Findet auffällige Kursbewegungen.'},
+  news:{color:'#FFD27B',icon:'newspaper-outline',detail:'Prüft Meldungen und ihre Quellen.'},
+  trader:{color:'#77E4C1',icon:'trending-up-outline',detail:'Bewertet mögliche Einstiege.'},
+  skeptic:{color:'#CEAFFF',icon:'search-outline',detail:'Sucht nach Lücken und Gegenargumenten.'},
+  risk:{color:'#BBD1EE',icon:'shield-checkmark-outline',detail:'Behält Positionsgröße und Risikolimits im Blick.'},
+  exit:{color:'#FF9BAE',icon:'exit-outline',detail:'Prüft mögliche Ausstiege.'},
+};
+const navDesign={desk:['desktop-outline','#80E8CD'],dashboard:['stats-chart-outline','#A8CCFF'],agents:['people-outline','#D7BBFF'],
+  chat:['chatbubbles-outline','#80E8CD'],portfolio:['wallet-outline','#FFC797'],history:['time-outline','#A8CCFF'],
+  settings:['options-outline','#D0C9EE']};
+const roleTint=id=>roleDesign[id]?.color??'#CCB9EF';
 const skyline=[24,39,20,42,30,23,45,29,25,36,23,31,37,29,41,20];
 const signed=(n,d=2)=>validNum(n)?(n>0?'+':'')+metric(n,d):'—';
 const money=(n,c='')=>validNum(n)?signed(n)+(c?' '+c:''):'—';
@@ -34,6 +46,8 @@ const finiteCurve=rows=>seqArray(rows).map(row=>typeof row==='number'?row:row?.e
 export default function DeskV2Panel({legacy}){
   const desk=useTradingDeskServer();
   const systemScheme=useColorScheme();
+  const {width,fontScale}=useWindowDimensions();
+  const columns=width>=360&&fontScale<1.15?4:width>=320&&fontScale<1.3?3:2;
   const [appearance,setAppearance]=useState('system');
   const colors=((appearance==='system'?systemScheme:appearance)==='light')?light:dark;
   useEffect(()=>{
@@ -57,7 +71,8 @@ export default function DeskV2Panel({legacy}){
   const actions={colors,notify};
   return <View style={st.stack}>
     <Panel title="AI Trading Desk" colors={colors}>
-      <Txt colors={colors} bold>{desk.loading?'Verbindung wird geladen …':!desk.connected?'Trading-Desk-Server nicht eingerichtet':DESK_CONNECTION_STATES[desk.connection]}</Txt>
+      <View style={st.connectionRow}><View accessible={false} style={[st.statusDot,{backgroundColor:networkOkay?colors.green:colors.yellow}]}/>
+        <Txt colors={colors} bold>{desk.loading?'Verbindung wird geladen …':!desk.connected?'Trading-Desk-Server nicht eingerichtet':DESK_CONNECTION_STATES[desk.connection]}</Txt></View>
       <Txt colors={colors} muted>{s?('Modus: '+(s.mode==='observe'?'Beobachtung':'Paper Trading')+' · '+(s.running?'Serverbetrieb aktiv':'Serverbetrieb pausiert')):'Vorgesehen: Paper Trading · kein Echtgeldmodus'}</Txt>
       {s?.updated_at?<Txt colors={colors} muted>Serverstand: {stamp(s.updated_at)} (Wien){!networkOkay?' · gespeichert / nicht aktuell':''}</Txt>:null}
       {desk.error?<Txt accessibilityLiveRegion="polite" colors={colors} color={colors.red}>{desk.error}</Txt>:null}
@@ -69,8 +84,15 @@ export default function DeskV2Panel({legacy}){
       {showLegacy&&legacy?legacy:null}
     </Panel>:null}
     {desk.connected?<>
-      <View style={st.tabs} accessibilityRole="tablist">{Object.entries(PAGES).map(([id,label])=><Btn key={id}
-        {...{colors}} role="tab" selected={page===id} label={label} onPress={()=>setPage(id)}/>)}</View>
+      <View style={st.deskNav} accessibilityRole="tablist">{Object.entries(PAGES).map(([id,label])=>{
+        const active=page===id,[icon,tint]=navDesign[id];
+        return <Pressable key={id} accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{selected:active}}
+          onPress={()=>setPage(id)} style={({pressed})=>[st.deskTab,{flexBasis:columns===4?'23%':columns===3?'31%':'47%',
+            backgroundColor:colors.tile,borderColor:active?(colors===dark?tint:colors.purple):colors.line,opacity:pressed ? .75 : 1}]}>
+          <Ionicons name={icon} size={19} color={colors===dark?tint:colors.purple}/>
+          <Txt colors={colors} bold style={st.deskTabLabel}>{label}</Txt>
+        </Pressable>;
+      })}</View>
       {!s&&page!=='settings'?<Panel title="Noch keine bestätigten Daten" colors={colors}>
         <Txt colors={colors} muted>Keine Kurse, Kontowerte oder Agentenmeldungen werden ohne Server erzeugt.</Txt>
         <Btn {...{colors}} label="Erneut verbinden" disabled={desk.busy} onPress={()=>void desk.refresh()}/>
@@ -138,6 +160,8 @@ function ConnectionFields({url,token,setUrl,setToken,desk,colors}){
 }
 function DeskRoom({colors,desk,s,agents,queueOkay,focusAgent,networkOkay,notify}){
   const [symbol,setSymbol]=useState('');
+  const {width,fontScale}=useWindowDimensions();
+  const wide=width>=370&&fontScale<=1.05;
   const pending=useRef(null);
   const [type,setType]=useState('crypto');
   const catalog=supported(s);
@@ -165,16 +189,21 @@ function DeskRoom({colors,desk,s,agents,queueOkay,focusAgent,networkOkay,notify}
       <View style={st.desks}>{agents.map(a=>{
         const active=runStatus(a),market=seqArray(s.quotes).find(q=>q?.symbol===selected);
         return <Pressable key={a.id} onPress={()=>focusAgent(a)} accessibilityRole="button"
-          accessibilityLabel={'Agent öffnen: '+a.name} style={[st.desk,{backgroundColor:colors.tile,borderColor:active?colorOf(a):colors.line}]}>
+          accessibilityLabel={'Agent öffnen: '+a.name} style={({pressed})=>[st.desk,{width:wide?'31.8%':'48.8%',
+            backgroundColor:colors.tile,borderColor:active?(colors===dark?roleTint(a.id):colors.purple):colors.line,opacity:pressed ? .76 : 1}]}>
           <View style={[st.monitor,{borderColor:colorOf(a)}]}>
             <LineChart colors={colors} small values={validCandles(market?.candles).map(x=>x.close)}/>
           </View>
-          <Robot color={colorOf(a)} animated={active}/>
-          <Txt colors={colors} bold>{a.name}</Txt><Txt colors={colors} muted>{statusText(a.status)}</Txt>
+          <Robot role={a.id} animated={active}/>
+          <Txt colors={colors} bold style={st.agentName}>{a.name}</Txt>
+          <View style={[st.agentStatus,{backgroundColor:colors.bg}]}>
+            <View accessible={false} style={[st.statusDot,{backgroundColor:active?colors.green:colors.muted}]}/>
+            <Txt colors={colors} muted style={st.agentStatusText}>{statusText(a.status)}</Txt>
+          </View>
         </Pressable>;
       })}</View>
       {!agents.length?<Txt colors={colors} muted>Der Server hat keine Rollen gemeldet.</Txt>:null}
-      {last&&actor?<View style={[st.bubble,{backgroundColor:colors.tile}]}><Txt colors={colors} color={colorOf(actor)} bold>
+      {last&&actor?<View style={[st.bubble,{backgroundColor:colors.tile}]}><Txt colors={colors} color={colors===dark?roleTint(actor.id):colors.purple} bold>
         {actor.name} · {stamp(last.at)}</Txt><Txt colors={colors}>{eventText(last)}</Txt></View>:null}
       <View style={st.tabs}>{Object.entries(markets).filter(([id])=>catalog.some(i=>i.asset_class===id)).map(([id,label])=><Btn key={id} {...{colors}} label={label}
         selected={type===id} onPress={()=>{setType(id);setSymbol('');}}/>)}</View>
@@ -280,8 +309,8 @@ function Portfolio({colors,s}){
 }
 function Roles({colors,desk,s,agents,selected,setSelected,actionOkay,messageAgent,notify}){
   const active=agents.find(a=>a.id===selected)??agents[0];
-  const [draft,setDraft]=useState(null),[notice,setNotice]=useState('');
-  useEffect(()=>{setDraft(null);setNotice('');},[active?.id]);
+  const [draft,setDraft]=useState(null),[notice,setNotice]=useState(''),[technical,setTechnical]=useState(false);
+  useEffect(()=>{setDraft(null);setNotice('');setTechnical(false);},[active?.id]);
   const recent=desk.events.filter(e=>e.actor===active?.id).slice(-8).reverse();
   function save(){
     try{
@@ -291,16 +320,28 @@ function Roles({colors,desk,s,agents,selected,setSelected,actionOkay,messageAgen
     }catch(error){setNotice(error.message);}
   }
   return <Panel title="Agenten" colors={colors}>
-    <View style={st.tabs}>{agents.map(a=><Btn key={a.id} {...{colors}} label={a.name} selected={a.id===active?.id}
-      onPress={()=>setSelected(a.id)}/>)}</View>
-    {active?<><View style={st.row}><Robot color={colorOf(active)} animated={runStatus(active)}/>
-      <Txt colors={colors} bold>{active.name} · {statusText(active.status)}</Txt></View>
-      <Txt colors={colors} muted>Zuletzt aktualisiert: {stamp(active.updated_at)} (Wien)</Txt>
+    <View style={st.tabs}>{agents.map(a=><Pressable key={a.id} accessibilityRole="button"
+      accessibilityState={{selected:a.id===active?.id}} accessibilityLabel={a.name} onPress={()=>setSelected(a.id)}
+      style={[st.roleChip,{backgroundColor:colors.tile,borderColor:a.id===active?.id?(colors===dark?roleTint(a.id):colors.purple):colors.line}]}>
+      <Ionicons name={roleDesign[a.id]?.icon??'person-outline'} size={16} color={colors===dark?roleTint(a.id):colors.purple}/>
+      <Txt colors={colors} bold>{a.name}</Txt>
+    </Pressable>)}</View>
+    {active?<><View style={[st.agentIntro,{backgroundColor:colors.tile}]}>
+      <Robot role={active.id} animated={runStatus(active)}/>
+      <View style={st.agentIntroCopy}>
+        <Txt colors={colors} bold style={st.agentIntroName}>{active.name}</Txt>
+        {roleDesign[active.id]?.detail?<Txt colors={colors} muted>{roleDesign[active.id].detail}</Txt>:null}
+        <Txt colors={colors} muted style={st.agentStatusText}>{statusText(active.status)} · {stamp(active.updated_at)} (Wien)</Txt>
+      </View>
+    </View>
       <Btn {...{colors}} label={active.name+' ansprechen'} onPress={()=>messageAgent(active.id)}/>
-      {!draft?<><Metrics colors={colors} items={[['Modell',plain(active.config?.model)],['Intervall',validNum(active.config?.interval_seconds)?
+      {!draft?<><Btn {...{colors}} label={technical?'Technische Details ausblenden':'Technische Details zeigen'} onPress={()=>setTechnical(v=>!v)}/>
+      {technical?<><Metrics colors={colors} items={[['Modell',plain(active.config?.model)],['Intervall',validNum(active.config?.interval_seconds)?
         metric(active.config.interval_seconds,0)+' s':'—'],['Tokenlimit',metric(active.config?.max_tokens,0)],
         ['Tageslimit',money(active.config?.budget_daily_usd,'USD')]]}/>
         {active.config?.system_prompt?<Txt colors={colors} muted>{active.config.system_prompt}</Txt>:null}
+        <Txt colors={colors} muted>Berechtigungen: {seqArray(active.config?.permissions).map(x=>plain(x)).join(', ')||'Server verwaltet'}</Txt>
+      </>:null}
         <Btn {...{colors}} label="Agent konfigurieren" disabled={!actionOkay||!active.config}
           onPress={()=>setDraft({...active.config})}/>
       </>:<>
@@ -318,7 +359,6 @@ function Roles({colors,desk,s,agents,selected,setSelected,actionOkay,messageAgen
         <Btn {...{colors}} label="Speichern" disabled={!actionOkay} onPress={save}/>
         <Btn {...{colors}} label="Bearbeitung abbrechen" onPress={()=>{setDraft(null);setNotice('');}}/>
       </>}
-      <Txt colors={colors} muted>Berechtigungen: {seqArray(active.config?.permissions).map(x=>plain(x)).join(', ')||'Server verwaltet'}</Txt>
       <Txt colors={colors} bold>Analysen und Aufgaben</Txt>
       {!recent.length?<Txt colors={colors} muted>Noch kein Ereignis für diesen Agenten.</Txt>:
         recent.map(e=><Event key={e.seq} {...{colors,e,agents}}/>)}
@@ -394,8 +434,7 @@ function Chat({colors,desk,agents,target,setTarget,queueOkay,visible,onClose}){
             return <View key={e.seq}>
               {newDay&&day?<View style={st.chatDay}><Txt colors={colors} muted style={st.chatMeta}>{day}</Txt></View>:null}
               <View style={[st.chatLine,mine&&st.chatMine]}>
-                {!mine?<View style={st.chatAvatarSlot}>{showSender?<View style={[st.avatar,{backgroundColor:colorOf(actor)}]}>
-                  <Robot color="#FFFFFF"/></View>:null}</View>:null}
+                {!mine?<View style={st.chatAvatarSlot}>{showSender?<Robot role={actor.id} small/>:null}</View>:null}
                 <View style={[st.chatBubble,{backgroundColor:mine?own:colors.tile},mine?st.chatBubbleMine:st.chatBubbleOther]}>
                   {showSender?<Txt colors={colors} bold style={st.chatName}>{actor.name}</Txt>:null}
                   <Txt colors={colors}>{eventText(e)||plain(e.type,'Desk-Ereignis')}</Txt>
@@ -433,7 +472,7 @@ function Chat({colors,desk,agents,target,setTarget,queueOkay,visible,onClose}){
 function Event({colors,e,agents}){
   const actor=roleOf(e.payload?.actor==='user'?'user':e.actor,agents);
   return <View style={st.row}>
-    <View style={[st.avatar,{backgroundColor:colorOf(actor)}]}><Robot color="#FFFFFF"/></View>
+    <Robot role={actor.id} small/>
     <View style={[st.bubble,{backgroundColor:colors.tile,flex:1}]}>
       <Txt colors={colors} bold>{actor.name} · {stamp(e.at)} (Wien)</Txt>
       <Txt colors={colors} muted>{statusText(e.status)}</Txt>
@@ -514,11 +553,19 @@ function usePulse(active,distance,duration){
   },[active,reduced,val,distance,duration]);
   return val;
 }
-function Robot({color,animated=false}){
-  const position=usePulse(animated,-4,600);
-  return <Animated.View accessible={false} style={{transform:[{translateY:position}]}}>
-    {bits.map((line,i)=><View key={i} style={st.pixelLine}>{line.split('').map((bit,j)=><View key={j}
-      style={{width:3,height:3,backgroundColor:bit==='1'?color:'transparent'}}/>)}</View>)}
+function Robot({role,animated=false,small=false}){
+  const position=usePulse(animated,-3,620);
+  const tint=roleTint(role), icon=roleDesign[role]?.icon??'sparkles-outline';
+  const face='#25324D';
+  if(small)return <View accessible={false} style={[st.smallRobot,{backgroundColor:tint}]}>
+    <Ionicons name={icon} size={16} color={face}/></View>;
+  return <Animated.View accessible={false} style={[st.robotShell,{backgroundColor:tint,transform:[{translateY:position}]}]}>
+    <View style={[st.robotAntenna,{backgroundColor:tint}]}/>
+    <View style={st.robotFace}>
+      <View style={st.robotEyes}><View style={[st.robotEye,{backgroundColor:tint}]}/><View style={[st.robotEye,{backgroundColor:tint}]}/></View>
+      <View style={[st.robotSmile,{borderColor:tint}]}/>
+    </View>
+    <View style={st.robotBadge}><Ionicons name={icon} size={10} color={face}/></View>
   </Animated.View>;
 }
 function AnimatedSky({day}){
@@ -565,7 +612,7 @@ function LineChart({colors,values,small=false}){
 const st=StyleSheet.create({
   stack:{gap:10},
   tabs:{flexDirection:'row',flexWrap:'wrap',gap:6},
-  panel:{gap:8,borderRadius:17,borderWidth:1,padding:12},
+  panel:{gap:9,borderRadius:20,borderWidth:1,padding:12},
   heading:{fontSize:21,fontWeight:'900'},
   row:{flexDirection:'row',gap:7,alignItems:'flex-start'},
   text:{fontSize:14,lineHeight:20,flexShrink:1},
@@ -576,7 +623,7 @@ const st=StyleSheet.create({
   skyline:{position:'absolute',bottom:0,left:1,right:1,flexDirection:'row',alignItems:'flex-end',gap:2},
   building:{flex:1,borderTopLeftRadius:2,borderTopRightRadius:2},
   desks:{gap:5,flexDirection:'row',flexWrap:'wrap',justifyContent:'space-between'},
-  desk:{width:'31.8%',gap:4,minHeight:85,borderWidth:1,borderRadius:8,padding:5,alignItems:'center',justifyContent:'center'},
+  desk:{gap:6,minHeight:104,borderWidth:1,borderRadius:14,padding:6,alignItems:'center',justifyContent:'center'},
   monitor:{width:'95%',alignItems:'center',borderWidth:1,borderRadius:4,padding:2},
   messenger:{flex:1},
   messengerHeader:{flexDirection:'row',alignItems:'center',gap:6,paddingHorizontal:10,paddingVertical:7,borderBottomWidth:1},
@@ -596,8 +643,23 @@ const st=StyleSheet.create({
   chatInputRow:{flexDirection:'row',alignItems:'center',gap:7},chatInput:{flex:1,minWidth:0,borderRadius:22,paddingHorizontal:14},
   chatSend:{width:48,height:48,borderRadius:24,justifyContent:'center',alignItems:'center'},chatSendIcon:{fontSize:19,lineHeight:24},
   bubble:{borderRadius:8,padding:7,gap:3},
-  pixelLine:{flexDirection:'row'},
-  avatar:{borderRadius:6,padding:4},
+  connectionRow:{flexDirection:'row',alignItems:'center',gap:7},
+  statusDot:{width:7,height:7,borderRadius:4},
+  deskNav:{flexDirection:'row',flexWrap:'wrap',gap:6,justifyContent:'flex-start'},
+  deskTab:{minHeight:55,flexGrow:1,alignItems:'center',justifyContent:'center',gap:2,paddingHorizontal:3,paddingVertical:5,borderWidth:1,borderRadius:13},
+  deskTabLabel:{fontSize:12,lineHeight:16,textAlign:'center'},agentName:{fontSize:13,lineHeight:17,textAlign:'center'},
+  agentStatus:{flexDirection:'row',alignItems:'center',gap:4,paddingHorizontal:6,paddingVertical:2,borderRadius:9},
+  agentStatusText:{fontSize:11,lineHeight:15},
+  roleChip:{flexDirection:'row',alignItems:'center',gap:5,paddingHorizontal:8,paddingVertical:4,minHeight:44,borderRadius:13,borderWidth:1},
+  agentIntro:{flexDirection:'row',alignItems:'center',gap:12,padding:12,borderRadius:14},
+  agentIntroCopy:{flex:1,minWidth:0,gap:2},agentIntroName:{fontSize:18,lineHeight:23},
+  smallRobot:{width:26,height:26,borderRadius:9,alignItems:'center',justifyContent:'center'},
+  robotShell:{width:38,height:31,borderRadius:10,marginTop:4,marginBottom:2,alignItems:'center',justifyContent:'center'},
+  robotAntenna:{width:5,height:7,borderRadius:3,position:'absolute',top:-5,left:16},
+  robotFace:{width:29,height:20,borderRadius:7,backgroundColor:'#25324D',alignItems:'center',justifyContent:'center',gap:2},
+  robotEyes:{flexDirection:'row',gap:8},robotEye:{width:4,height:4,borderRadius:2},
+  robotSmile:{width:9,height:4,borderBottomWidth:1.5,borderBottomLeftRadius:5,borderBottomRightRadius:5},
+  robotBadge:{position:'absolute',bottom:-3,right:-4,width:15,height:15,borderRadius:8,backgroundColor:'#F3F4FC',justifyContent:'center',alignItems:'center'},
   flip:{flexDirection:'row',flexWrap:'wrap',gap:4,backgroundColor:'#141522',borderRadius:8,padding:7},
   letter:{fontSize:18,fontWeight:'900',color:'#F4F4FA',backgroundColor:'#333544',borderRadius:3,minWidth:20,
     paddingHorizontal:2,paddingVertical:6,textAlign:'center'},
