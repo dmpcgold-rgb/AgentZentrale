@@ -108,7 +108,26 @@ jobs:
           java -version
       - name: Build standalone test APK
         working-directory: android
-        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+          FIRST_LOG="$RUNNER_TEMP/az-gradle-first.log"
+          if ./gradlew :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee "$FIRST_LOG"; then
+            exit 0
+          fi
+          # Let normal source/build failures surface. Retry only the known missing plugin marker.
+          grep -Fq "Plugin [id: 'org.jetbrains.kotlin.jvm', version: '2.1.20', apply: false] was not found" "$FIRST_LOG"
+          grep -Fq 'org.jetbrains.kotlin.jvm:org.jetbrains.kotlin.jvm.gradle.plugin:2.1.20' "$FIRST_LOG"
+          REL=org/jetbrains/kotlin/jvm/org.jetbrains.kotlin.jvm.gradle.plugin/2.1.20/org.jetbrains.kotlin.jvm.gradle.plugin-2.1.20.pom
+          BASE=https://repo1.maven.org/maven2
+          curl --proto '=https' --fail --silent --show-error --retry 2 --max-time 25 \
+            "$BASE/$REL" -o "$RUNNER_TEMP/az-kotlin-marker.pom"
+          grep -Fq '<version>2.1.20</version>' "$RUNNER_TEMP/az-kotlin-marker.pom"
+          SETTINGS=../node_modules/@react-native/gradle-plugin/settings.gradle.kts
+          test "$(grep -c '^[[:space:]]*mavenCentral()' "$SETTINGS")" -eq 1
+          sed -i '/^[[:space:]]*mavenCentral()/i\    maven { url = uri("https://repo1.maven.org/maven2"); content { includeGroupByRegex("org[.]jetbrains[.]kotlin([.].*)?") } }' "$SETTINGS"
+          echo "Retrying the Kotlin marker from Maven Central's alternate official hostname; dependencies unchanged."
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace --info --refresh-dependencies
       - name: Sign production APK
         shell: bash
         env:
