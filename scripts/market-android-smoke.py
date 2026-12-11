@@ -1,4 +1,4 @@
-"""Verify signed 1.6.8 → 1.6.9, real IME geometry and market navigation."""
+"""Verify signed 1.6.9 → 1.6.10, real IME geometry and market navigation."""
 import re
 import subprocess as sp
 import time
@@ -150,14 +150,14 @@ def keyboard_regression(tail_marker):
 
 
 adb("shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
-assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.8-release.apk")
+assert "Success" in adb("install", "predecessor/AgentZentrale-1.6.9-release.apk")
 before = uid()
 launch()
 chat("Aufgabe: Markt Regression", use_enter=False)
 label("Aufgaben-Agent · Gespeichert")
 time.sleep(1)
 adb("shell", "am", "force-stop", PKG)
-assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.9-release.apk")
+assert "Success" in adb("install", "-r", "candidate/AgentZentrale-1.6.10-release.apk")
 assert before == uid()
 launch()
 chat("Was steht an?")
@@ -203,3 +203,27 @@ label("Name oder ISIN suchen")
 adb("shell", "uiautomator", "dump", "/sdcard/az-ui.xml")
 assert "Demo-Szenario" not in adb("exec-out", "cat", "/sdcard/az-ui.xml")
 print("PASS: Aktien and ETFs have searchable watchlists in the signed APK and no demo selector.")
+
+
+tap("Indizes")
+label("Gruppenchat · Trading-Desk")
+for role in ("Scanner", "News", "Trader", "Risiko", "Kontrolle", "Skeptiker"):
+    # Role states vary according to actual source availability; assert the prefix.
+    seen = False
+    for _ in range(8):
+        adb("shell", "uiautomator", "dump", "/sdcard/az-ui.xml")
+        nodes = list(ET.fromstring(adb("exec-out", "cat", "/sdcard/az-ui.xml")).iter("node"))
+        if any(n.get("text", "").startswith(role + " ·") or n.get("content-desc", "").startswith(role + " ·") for n in nodes):
+            seen = True
+            break
+        scroll = next((n for n in nodes if n.get("class") == "android.widget.ScrollView" and n.get("package")==PKG), None)
+        assert scroll is not None, "Trading-Desk scroll view not found"
+        x1,y1,x2,y2 = bounds(scroll)
+        x = str((x1+x2)//2)
+        adb("shell", "input", "swipe", x, str(y2-(y2-y1)//5), x, str(y1+(y2-y1)//4), "350")
+    assert seen, f"Role missing from the Trading Desk: {role}"
+label("Was ist belegt?")
+tap("Warum dieses Urteil?")
+tap("Welches Risiko?")
+label("Nachkontrolle")
+print("PASS: Trading Desk group thread shows all six roles, evidence explanations and follow-up review.")
