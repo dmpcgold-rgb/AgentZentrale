@@ -41,6 +41,6 @@ jobs:
 'on':
   push:
     branches:
-    - agentzentrale/oracle-private-desk-route
+    - agentzentrale/oracle-private-desk-route-verified
     paths:
-    - .github/workflows/desk-oracle-private-desk-route.yml
+    - .github/workflows/desk-oracle-private-route.yml
