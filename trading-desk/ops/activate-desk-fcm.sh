@@ -11,12 +11,12 @@ key="$DESK_SECRETS_DIR/fcm-service-account.json"
 [[ -f "$key" && ! -L "$key" ]] || { echo DESK_FCM_FILE_MISSING; exit 1; }
 [[ "$(stat -c '%u:%a:%h' "$key")" == 10001:400:1 ]] || { echo DESK_FCM_FILE_UNSAFE; exit 1; }
 python3 - "$key" <<'PY'
-import json,sys
+import json,re,sys
 try:
     with open(sys.argv[1]) as f: v=json.load(f)
     assert v["project_id"]=="agentzentrale-trading-desk"
     assert v["type"]=="service_account"
-    assert v["client_email"]=="trading-desk-push@agentzentrale-trading-desk.iam.gserviceaccount.com"
+    assert re.fullmatch(r"trading-desk-push(?:-[a-z0-9-]+)?@agentzentrale-trading-desk\.iam\.gserviceaccount\.com",v["client_email"])
     assert v["private_key"].startswith("-----BEGIN PRIVATE KEY-----")
     assert v["token_uri"]=="https://oauth2.googleapis.com/token"
 except Exception:

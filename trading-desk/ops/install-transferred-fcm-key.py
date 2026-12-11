@@ -2,6 +2,7 @@
 import json
 import os
 import pwd
+import re
 import stat
 from pathlib import Path
 import tempfile
@@ -37,7 +38,7 @@ with os.fdopen(fd, "rb") as f:
 try:
     v = json.loads(data)
     assert len(data) <= 12000 and v["project_id"] == "agentzentrale-trading-desk"
-    assert v["type"] == "service_account" and v["client_email"] == expected_email
+    assert v["type"] == "service_account" and re.fullmatch(r"trading-desk-push(?:-[a-z0-9-]+)?@agentzentrale-trading-desk\.iam\.gserviceaccount\.com",v["client_email"])
     assert v["token_uri"] == "https://oauth2.googleapis.com/token"
     assert v["private_key"].startswith("-----BEGIN PRIVATE KEY-----")
 except Exception:

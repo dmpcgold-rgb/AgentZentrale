@@ -1,0 +1,47 @@
+name: Activate verified Trading Desk Firebase credential
+permissions:
+  contents: read
+concurrency:
+  group: oracle-agentzentrale-deploy
+  cancel-in-progress: false
+jobs:
+  repair:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+    - uses: actions/checkout@v4
+    - name: Import transferred server credential and verify FCM without sending
+      shell: bash
+      env:
+        ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+        ORACLE_USER: ${{ secrets.ORACLE_USER }}
+        ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+        ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+      run: |
+        set -euo pipefail
+        umask 077
+        if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+          echo ORACLE_ACCESS_NOT_CONFIGURED; exit 1
+        fi
+        tmp=$(mktemp -d)
+        trap 'rm -rf -- "$tmp"' EXIT
+        printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+        printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+        cat trading-desk/ops/activate-desk-fcm.sh > "$tmp/activate.sh"
+        { printf '%s\n' 'set -euo pipefail' "python3 - <<'PY_IMPORT_FCM_KEY'"; cat trading-desk/ops/install-transferred-fcm-key.py; printf '%s\n' PY_IMPORT_FCM_KEY; cat "$tmp/activate.sh"; } > "$tmp/remote.sh"
+        bash -n "$tmp/remote.sh"
+        if ! timeout 360 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -c '"'"'set -eu; umask 077; f=$(mktemp); cat >"$f"; set +e; bash "$f" </dev/null; code=$?; rm -f -- "$f"; exit "$code"'"'"'' < "$tmp/remote.sh" > "$tmp/report" 2> "$tmp/error"; then
+          grep -Ex '(DESK_FCM_(IMPORT_[A-Z_]+|FILE_[A-Z_]+|AUTH_FAILED|VALIDATION_TRANSPORT_FAILED|VALIDATION_HTTP_[0-9]{3}|TEST_NO_RESULT|START_FAILED|ROLLED_BACK|RESTORE_CHECK_FAILED))' "$tmp/report" || true
+          echo DESK_FCM_ACTIVATION_FAILED
+          exit 1
+        fi
+        grep -Ex '(DESK_FCM_IMPORT_OK|DESK_FCM_GOOGLE_VALIDATED_NO_NOTIFICATION_SENT|DESK_FCM_BACKEND_ENABLED_WORKER_PAUSED|EXISTING_AGENT_AND_WESTBAHN_UNCHANGED)' "$tmp/report"
+        for marker in DESK_FCM_IMPORT_OK DESK_FCM_GOOGLE_VALIDATED_NO_NOTIFICATION_SENT DESK_FCM_BACKEND_ENABLED_WORKER_PAUSED EXISTING_AGENT_AND_WESTBAHN_UNCHANGED; do
+          grep -Fxq "$marker" "$tmp/report"
+        done
+'on':
+  push:
+    branches:
+    - agentzentrale/oracle-fcm-activate-identity
+    paths:
+    - .github/workflows/desk-oracle-fcm-activate-identity.yml
