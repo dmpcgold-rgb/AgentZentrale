@@ -1,0 +1,38 @@
+name: Verify signed AgentZentrale 1.6.20 in emulator
+on:
+  push:
+    branches: [agentzentrale/verify-inline-charts-1.6.20]
+    paths: ['.github/workflows/verify-inline-1.6.20.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  chat-update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify candidate and fetch previous signed build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16616520132/zip" > "$RUNNER_TEMP/az-candidate.zip"
+          echo "7f800d192f0b06ebb8b91fd7ee6f82d4e2e6eba89de0ac169c38f5e87246b9c7  $RUNNER_TEMP/az-candidate.zip" | sha256sum -c
+          unzip -q "$RUNNER_TEMP/az-candidate.zip" -d candidate
+          (cd candidate && sha256sum -c SHA256SUMS.txt)
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16544219299/zip" > "$RUNNER_TEMP/az-previous.zip"
+          echo "4f323d5b9c5965d8a5f82a2c26be51bdbcfb30496fabb45348cb80780f42026a  $RUNNER_TEMP/az-previous.zip" | sha256sum -c
+          mkdir predecessor
+          unzip -p "$RUNNER_TEMP/az-previous.zip" AgentZentrale-1.6.11-release.apk > predecessor/AgentZentrale-1.6.11-release.apk
+          sudo chmod a+rw /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-boot-timeout: 420
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -accel on
+          script: python3 scripts/market-android-smoke.py
