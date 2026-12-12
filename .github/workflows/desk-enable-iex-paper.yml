@@ -1,0 +1,41 @@
+name: Enable read-only US IEX quotes
+'on':
+  push:
+    branches: [agentzentrale/enable-iex-paper-1.6.18]
+    paths: ['.github/workflows/desk-enable-iex-paper.yml']
+permissions:
+  contents: read
+concurrency:
+  group: oracle-agentzentrale-deploy
+  cancel-in-progress: false
+jobs:
+  enable-iex:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Paper authentication before isolated Desk update
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+            echo IEX_SERVER_ACCESS_UNAVAILABLE; exit 1
+          fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+          bash -n trading-desk/ops/activate-iex.sh
+          set +e
+          timeout 420 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -c '"'"'set -eu; umask 077; f=$(mktemp); trap "rm -f -- $f" EXIT; cat >"$f"; bash "$f" </dev/null'"'"'' < trading-desk/ops/activate-iex.sh > "$tmp/report" 2> "$tmp/error"
+          status=$?
+          set -e
+          grep -Ex '(IEX_[A-Z0-9_]+|EXISTING_AGENT_AND_WESTBAHN_UNCHANGED)' "$tmp/report" || true
+          if [[ "$status" != 0 ]]; then echo IEX_WORKFLOW_FAILURE; fi
+          exit "$status"
