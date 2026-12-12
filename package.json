@@ -1,6 +1,6 @@
 {
   "name": "agentzentrale",
-  "version": "1.6.19",
+  "version": "1.6.20",
   "private": true,
   "type": "module",
   "main": "index.js",
@@ -16,6 +16,7 @@
     "expo-status-bar": "~57.0.1",
     "react": "19.2.3",
     "react-native": "0.86.3",
+    "react-native-webview": "13.16.1",
     "@expo/vector-icons": "^15.0.3",
     "@react-native-async-storage/async-storage": "^2.2.0",
     "@react-navigation/native": "^7.1.0",

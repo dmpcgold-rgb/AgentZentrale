@@ -292,6 +292,14 @@ def seek_market(text, *, back_first=False, press=False, prefix=False):
     raise AssertionError(f"Market section not reachable from either direction: {text}")
 
 
+seek_market("Europa-Charts öffnen", back_first=True, press=True)
+seek_market("Europa-Charts in der App", back_first=True)
+seek_market("MSCI World · EUNL · TradingView", back_first=True)
+seek_market("ATX", back_first=True, press=True)
+seek_market("ATX · TradingView", back_first=True)
+seek_market("Europa-Charts schließen", back_first=True, press=True)
+assert PKG in adb("shell","dumpsys","activity","activities").split("topResumedActivity=")[-1].split("\n")[0]
+print("PASS: EUNL and ATX in-app chart selection, no external browser opened.")
 seek_market("Indizes", back_first=True, press=True)
 seek_market("Belege und Verlauf", back_first=True, press=True)
 seek_market("Gruppenchat · Trading-Desk", back_first=True)
@@ -316,3 +324,4 @@ adb("shell","input","keyevent","66")
 seek_market("RISIKO · Risiko?")
 adb("shell", "input", "keyevent", "4")
 print("PASS: cockpit allows role selection, evidence-only exit, quick questions and composer on signed Android.")
+
