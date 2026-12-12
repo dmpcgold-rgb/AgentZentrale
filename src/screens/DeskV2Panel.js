@@ -7,6 +7,7 @@ import {DESK_CONNECTION_STATES,deskRequestId} from '../api/desk-v2.js';
 import {useTradingDeskServer} from '../store/deskV2Store.js';
 import {AGENT_STYLE,PAGES,deskMessages,eventText,messengerRows,ledgerNumber,metric,normalizeAgentEdit,normalizedPortfolio,plain,seqArray,stamp,statusText,validCandles,validNum} from '../core/desk-v2-model.js';
 import {deskLight,priceLine} from '../core/trading-desk-board.js';
+import {MARKET_VIEW_SOURCES,instrumentViewSources} from '../core/desk-market-sources.js';
 
 const dark={bg:'#1A2033',tile:'#252D45',paper:'#101322',ink:'#F4F5FF',muted:'#BFCBE1',line:'#3B4966',purple:'#CDADFF',
   green:'#63D9A5',red:'#FF909E',yellow:'#F4D783'};
@@ -342,6 +343,21 @@ function Decision({colors,decision,agents}){
     </>}
   </Panel>;
 }
+function ExternalMarketSources({colors}){
+  const [expanded,setExpanded]=useState(false);
+  return <>
+    <Pressable onPress={()=>setExpanded(on=>!on)} accessibilityRole="button"
+      accessibilityState={{expanded}} style={[st.bubble,{backgroundColor:colors.tile}]}>
+      <Txt colors={colors} bold>{expanded?'Kursseiten ausblenden':'Kostenlose Kursseiten öffnen'}</Txt>
+      <Txt colors={colors} muted>Externe Ansichten, keine Datenfeeds für die Agenten.</Txt>
+    </Pressable>
+    {expanded?MARKET_VIEW_SOURCES.map(({label,detail,url})=><View key={label} style={st.stack}>
+      <Btn {...{colors,label}} role="link" onPress={()=>openSource(url)}/>
+      <Txt colors={colors} muted>{detail}</Txt>
+    </View>):null}
+  </>;
+}
+
 function Dashboard({colors,s,desk,networkOkay}){
   const p=normalizedPortfolio(s.portfolio),market=useMarketSelection(s),selection=market.selection;
   const q=seqArray(s.quotes).find(item=>item?.symbol===selection?.symbol);
@@ -362,6 +378,9 @@ function Dashboard({colors,s,desk,networkOkay}){
       {(tick?.source_url||q?.source_url)?<Btn {...{colors}} label="Originalquelle öffnen" role="link"
         onPress={()=>openSource(tick?.source_url??q.source_url)}/>:null}
       {q?.candles?.length?<Candles colors={colors} rows={q.candles}/>:null}
+      {instrumentViewSources(selection?.symbol).map(({label,url})=>
+        <Btn key={label} {...{colors,label}} role="link" onPress={()=>openSource(url)}/>)}
+      <ExternalMarketSources colors={colors}/>
     </Panel>
     {s.decision?<Decision colors={colors} decision={s.decision} agents={seqArray(s.agents)}/>:null}
   </>;
