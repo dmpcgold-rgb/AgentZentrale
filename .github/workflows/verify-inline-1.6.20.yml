@@ -1,7 +1,7 @@
 name: Verify signed AgentZentrale 1.6.20 in emulator
 on:
   push:
-    branches: [agentzentrale/verify-inline-charts-1.6.20]
+    branches: [agentzentrale/verify-inline-charts-1.6.20-focus]
     paths: ['.github/workflows/verify-inline-1.6.20.yml']
 permissions:
   contents: read

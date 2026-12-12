@@ -264,7 +264,7 @@ def market_scroll(nodes, *, back=False):
     adb("shell", "input", "swipe", x, str(origin), x, str(target), "380")
 
 
-def seek_market(text, *, back_first=False, press=False, prefix=False):
+def seek_market(text, *, back_first=False, press=False, prefix=False, edit=False):
     # React Native virtualization retains its scroll anchor when tabs replace
     # their content. Search both directions rather than assuming a reset.
     directions = (True,False) if back_first else (False,True)
@@ -274,6 +274,8 @@ def seek_market(text, *, back_first=False, press=False, prefix=False):
             nodes = market_ui()
             for node in nodes:
                 if node.get("package") != PKG:
+                    continue
+                if edit and node.get("class") != "android.widget.EditText":
                     continue
                 names = (node.get("text",""), node.get("content-desc",""))
                 if not any(n.startswith(text) if prefix else n==text for n in names):
@@ -317,11 +319,24 @@ seek_market("Desk: Ausstieg", back_first=True, press=True)
 seek_market("NACHKONTROLLE · KEINE ECHTE POSITION")
 seek_market("Warum jetzt?", press=True)
 seek_market("SKEPTIKER · Warum jetzt?")
-seek_market("Frage an den Trading-Desk", press=True)
-type_text("Risiko?")
-assert any(n.get("text")=="Risiko?" for n in market_ui()), "Composer input did not receive expected text"
+seek_market("Frage an den Trading-Desk", press=True, edit=True)
+for _ in range(8):
+    if any(n.get("package")==PKG and n.get("class")=="android.widget.EditText"
+           and n.get("focused")=="true" for n in market_ui()):
+        break
+    time.sleep(.5)
+else:
+    raise AssertionError("Desk composer did not gain input focus")
+type_text("Risiko")
+for _ in range(6):
+    if any(n.get("package")==PKG and n.get("class")=="android.widget.EditText"
+           and n.get("text")=="Risiko" for n in market_ui()):
+        break
+    time.sleep(.5)
+else:
+    raise AssertionError("Focused Desk composer did not receive the text")
 adb("shell","input","keyevent","66")
-seek_market("RISIKO · Risiko?")
+seek_market("RISIKO · Risiko")
 adb("shell", "input", "keyevent", "4")
 print("PASS: cockpit allows role selection, evidence-only exit, quick questions and composer on signed Android.")
 
