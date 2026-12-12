@@ -79,3 +79,33 @@ async def fetch_quote(symbol, client=None):
         raise DataUnavailable("Die Kursquelle ist derzeit nicht verlässlich erreichbar.") from e
     finally:
         if owns: await client.aclose()
+
+
+async def fetch_display_tick(symbol, client=None):
+    """Fetch a display-only recent print, independently of analysis jobs."""
+    if symbol in INSTRUMENTS:
+        from .alpaca_market import fetch_equity
+        try:
+            return await fetch_equity(symbol, client=client, price_only=True)
+        except EquityUnavailable as error:
+            raise DataUnavailable(str(error)) from None
+    if symbol not in PAIRS:
+        raise DataUnavailable("Für diese Börse ist kein Kursfeed verbunden.")
+    pair, key = PAIRS[symbol]
+    owns = client is None
+    client = client or httpx.AsyncClient(timeout=5, follow_redirects=False)
+    try:
+        response = await client.get(f"{API}/Trades", params={"pair":pair,"count":5})
+        tick = max(data_rows(response,key), key=lambda row:number(row[2]))
+        price, timestamp = number(tick[0]), number(tick[2])
+        age = datetime.now(timezone.utc).timestamp()-timestamp
+        if price <= 0 or age < -15 or age > 86400:
+            raise DataUnavailable("Kein bestätigter aktueller Kraken-Kurs.")
+        return dict(symbol=symbol,price=price,currency="USD",as_of=iso(timestamp),
+                    source="Kraken Spot",source_url="https://docs.kraken.com/api-reference/market-data/get-recent-trades",
+                    asset_class="crypto",verified=True,market_open=True,display_only=True,
+                    price_status="live_single_venue" if age<=30 else "stale")
+    except (httpx.HTTPError,KeyError,IndexError,TypeError,ValueError,OverflowError):
+        raise DataUnavailable("Kraken-Kursquelle ist derzeit nicht erreichbar.") from None
+    finally:
+        if owns: await client.aclose()

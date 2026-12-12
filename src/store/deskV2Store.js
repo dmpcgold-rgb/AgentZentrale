@@ -129,5 +129,5 @@ export function useTradingDeskServer(active=true){
     }finally{locked.current=false;if(generation===epoch.current)setBusy(false);}
   }
   return {connected:!!config,url:config?.url??'',loading,connection,snapshot,events,error,busy,
-    save,disconnect,command,push,pushNotice,pushBusy,pushConfigured:deskNativePushConfigured,updatePush,refresh:()=>watch.current?.refresh()};
+    save,disconnect,command,readTick:api?.tick,push,pushNotice,pushBusy,pushConfigured:deskNativePushConfigured,updatePush,refresh:()=>watch.current?.refresh()};
 }

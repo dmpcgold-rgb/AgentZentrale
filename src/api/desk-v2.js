@@ -89,6 +89,7 @@ export function createDeskApi(config,{fetcher=globalThis.fetch,WebSocketImpl=glo
   return {
     health:()=>request('/health',{health:true}),
     snapshot:()=>request('/state'),
+    tick:symbol=>request('/tick?symbol='+encodeURIComponent(symbol)),
     events:(after=0)=>request('/events?after='+cursor(after)),
     chat:(message,target,requestId=deskRequestId())=>{
       const text=typeof message==='string'?message.trim():'';

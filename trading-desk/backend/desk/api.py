@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from hmac import compare_digest
 import os
 import re
+from time import monotonic
 from typing import Literal
 import uuid
 
@@ -14,7 +16,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Qu
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import market
-from .alpaca_market import INSTRUMENTS, EquityUnavailable, Config as EquityConfig
+from .alpaca_market import INSTRUMENTS, EquityUnavailable, Config as EquityConfig, REGIONAL_ITEMS, REGIONAL_CATALOG, US_WATCH
 from .claude import costs as model_costs
 from .news import News
 from .push import TOKEN_PATTERN
@@ -27,6 +29,11 @@ ROLES = [
 ]
 ROLE_IDS = {r[0] for r in ROLES}
 ORDERS = re.compile(r"^[A-Za-z0-9._:-]{8,80}$")
+AUTO_INTERVAL_SECONDS = 300
+AUTO_RETENTION_SECONDS = 86_400
+JOB_LIMIT = 1000
+AUTO_JOB_LIMIT = 900
+WORKER_HEARTBEAT_SECONDS = 60
 
 
 def utc():
@@ -116,6 +123,10 @@ class Runtime:
         self.redis = None
         self.queue_ok = False
         self.worker_task = None
+        self.worker_heartbeat = None
+        self.worker_error = False
+        self.active_job = None
+        self.schedule_blocked = False
         with self.store.transaction() as tx:
             ensure(tx)
 
@@ -146,6 +157,20 @@ class Runtime:
         except Exception:
             self.queue_ok = False
 
+    def worker_healthy(self):
+        return (self.worker_task is not None and not self.worker_task.done()
+                and self.worker_heartbeat is not None and not self.worker_error
+                and monotonic() - self.worker_heartbeat < WORKER_HEARTBEAT_SECONDS)
+
+    @staticmethod
+    def prune_finished_auto(jobs):
+        # Auto keys are generated from UTC time buckets; the permanent journal
+        # and paper ledger keep their history. Never evict unresolved or user jobs.
+        for key, job in sorted(jobs.items(), key=lambda item: (item[1].get("at", ""), item[0])):
+            if job["kind"] == "auto" and job["status"] in ("done", "rejected") and (
+                    len(jobs) >= AUTO_JOB_LIMIT or expired(job["at"], AUTO_RETENTION_SECONDS)):
+                del jobs[key]
+
     def enqueue(self, key, payload, kind):
         with self.store.transaction() as tx:
             s = ensure(tx)
@@ -156,13 +181,8 @@ class Runtime:
                 return {"request_id": key, "status": old["status"], "duplicate": True}
             if not s["running"] and kind != "chat":
                 raise HTTPException(409, "Trading-Desk ist angehalten.")
-            # Keep persistent ledger IDs; only finished analysis jobs can be pruned.
-            for k, job in list(s["jobs"].items()):
-                if len(s["jobs"]) <= 900:
-                    break
-                if job["status"] in ("done", "rejected") and expired(job["at"], 604800):
-                    del s["jobs"][k]
-            if len(s["jobs"]) >= 1000:
+            self.prune_finished_auto(s["jobs"])
+            if len(s["jobs"]) >= (AUTO_JOB_LIMIT if kind == "auto" else JOB_LIMIT):
                 raise HTTPException(503, "Aufgabenlimit erreicht.")
             job = {"kind": kind, "payload": payload, "at": now_iso(), "status": "queued",
                    "attempts": 0, "generation": s["generation"]}
@@ -173,7 +193,9 @@ class Runtime:
     def next_job(self):
         with self.store.transaction() as tx:
             s = ensure(tx)
-            for key, job in s["jobs"].items():
+            # JSONB object order is not FIFO. Run manual work before scheduled scans.
+            ordered = sorted(s["jobs"].items(), key=lambda item: (item[1]["kind"] == "auto", item[1]["at"], item[0]))
+            for key, job in ordered:
                 if job["status"] == "working" and expired(job.get("claimed_at"), 180):
                     job["status"] = "queued" if job["attempts"] < 3 else "rejected"
                 if job["status"] != "queued" or (not s["running"] and job["kind"] != "chat"):
@@ -323,21 +345,44 @@ class Runtime:
     async def loop(self):
         while True:
             try:
+                state = self.store.snapshot()
+                self.worker_heartbeat = monotonic()
+                self.worker_error = False
                 if self.push:
                     await self.push.once()
-                state = self.store.snapshot()
-                if state["running"] and expired(state.get("last_auto"), 300):
-                    minute = int(utc().timestamp()) // 300
-                    optional = tuple(INSTRUMENTS)
-                    symbols = (*market.COINS, optional[minute % len(optional)]) if self.equity_feed else market.COINS
+                if state["running"] and expired(state.get("last_auto"), AUTO_INTERVAL_SECONDS):
+                    minute = int(utc().timestamp()) // AUTO_INTERVAL_SECONDS
+                    self.schedule_blocked = False
+                    # Never enqueue the whole watchlist at once. US analysis depends on an
+                    # authorized IEX feed; outside the scheduled local weekday window, skip it.
+                    from .alpaca_market import NY
+                    us = utc().astimezone(NY)
+                    optional = (*US_WATCH, *(i for i in INSTRUMENTS if i not in US_WATCH))
+                    us_window = us.weekday() < 5 and 570 <= us.hour*60 + us.minute < 960
+                    # Saved round-robin cursor avoids recurring skips from weekend time buckets.
+                    cursor = state.get("us_watch_cursor", 0)
+                    add_us = self.equity_feed and us_window
+                    symbols = (*market.COINS, optional[cursor % len(optional)]) if add_us else market.COINS
                     for symbol in symbols:
-                        result = self.enqueue(f"auto-{symbol}-{minute}", {"symbol":symbol}, "auto")
+                        try:
+                            result = self.enqueue(f"auto-{symbol}-{minute}", {"symbol":symbol}, "auto")
+                        except HTTPException as error:
+                            if error.status_code not in (409, 503):
+                                raise
+                            # A new pause or an already-full queue must not stop the consumer.
+                            self.schedule_blocked = error.status_code == 503
+                            break
                         if not result.get("duplicate"):
                             await self.hint(result["request_id"])
                     with self.store.transaction() as tx:
-                        ensure(tx)["last_auto"] = now_iso()
+                        current=ensure(tx)
+                        current["last_auto"] = now_iso()
+                        if add_us and not self.schedule_blocked:
+                            current["us_watch_cursor"] = (cursor+1)%len(optional)
                 job = self.next_job()
                 if job:
+                    self.worker_heartbeat = monotonic()
+                    self.active_job = job[1]
                     try:
                         await self.process(*job)
                     except Exception:
@@ -346,6 +391,8 @@ class Runtime:
                             if found:
                                 found[1]["status"] = "rejected"
                                 tx.event("job.failed","system",{"request_id":job[0],"text":"Analyse konnte nicht sicher abgeschlossen werden."},"blocked")
+                    finally:
+                        self.active_job = None
                     continue
                 if self.redis:
                     try:
@@ -359,6 +406,7 @@ class Runtime:
             except asyncio.CancelledError:
                 raise
             except Exception:
+                self.worker_error = True
                 await asyncio.sleep(3)
 
 
@@ -390,20 +438,83 @@ def create_app(store, token, *, provider=market.fetch_quote, redis_url=None, wor
     async def state():
         from .paper import metrics
         s=store.snapshot()
+        worker_ok = rt.worker_healthy()
+        pending = [job for job in s["jobs"].values() if job["status"] == "queued"
+                   and (job["kind"] == "chat" or (s["running"] and job["generation"] == s["generation"]))]
+        active = rt.active_job if worker_ok else None
+        if active and active["kind"] != "chat" and active["generation"] != s["generation"]:
+            active = None
         agents=[]
         for rid,name,color in ROLES:
             run=s["agent_runs"].get(rid,{})
-            agents.append({"id":rid,"name":name,"color":color,"status":run.get("status","bereit") if s["running"] else "pausiert",
-                           "updated_at":run.get("updated_at"),"summary":run.get("summary"),"avatar":run.get("avatar"),"config":s["configs"][rid]})
+            config=s["configs"][rid]
+            if not config["enabled"] or not {"read_market", "analyze"}.issubset(config["permissions"]):
+                status = "disabled"
+            elif active and (active["kind"]!="chat" or active["payload"].get("target","all") in ("all",rid)):
+                status = "analyzing"
+            elif not s["running"]:
+                status = "paused"
+            elif not worker_ok:
+                status = "offline"
+            elif pending:
+                status = "queued"
+            else:
+                status = "ready"
+            agents.append({"id":rid,"name":name,"color":color,"status":status,
+                           "activity_symbol":active["payload"].get("symbol") if status == "analyzing" else None,
+                           "last_result_status":run.get("status"),"updated_at":run.get("updated_at"),
+                           "summary":run.get("summary"),"avatar":run.get("avatar"),"config":config})
         pf=metrics(s["book"],rt.paper_quotes(s["quotes"]))
         decision=next(reversed(s["decisions"].values()),None)
-        return {"version":2,"mode":s["mode"],"running":s["running"],"health":{"db":True,"queue":rt.queue_ok},
-                "updated_at":s["updated_at"],"agents":agents,"quotes":list(s["quotes"].values()),"decision":decision,
+        return {"version":2,"mode":s["mode"],"running":s["running"],"health":{"db":True,"queue":rt.queue_ok,"worker":worker_ok},
+                "work":{"pending":len(pending),"schedule_blocked":rt.schedule_blocked,"last_scheduled_at":s.get("last_auto") or None},
+                "data_status":{key:"available" if ok else "unavailable" for key,ok in s["data_ok"].items()},
+                "updated_at":s["updated_at"],"agents":agents,"quotes":sorted(s["quotes"].values(),key=lambda q:q.get("as_of",""),reverse=True)[:32],"decision":decision,
                 "portfolio":pf,"costs":model_costs(s,claude),
-                "supported_symbols":list(market.SYMBOLS),"live_available":False,
+                "supported_symbols":list(market.SYMBOLS),"live_available":False,"market_tick":True,
+                                "regional_universe":{"as_of":REGIONAL_CATALOG["as_of"],"source":REGIONAL_CATALOG["source"]},
                 "instruments": [{"symbol":i,"asset_class":"crypto","available":True} for i in market.COINS]+[
-                    {"symbol":i,"asset_class":category,"name":name,"available":rt.equity_feed,"display_only":True}
-                    for i,(category,name) in INSTRUMENTS.items()],"push":{"enabled":push is not None}}
+                    {**row,"asset_class":"stock","available":rt.equity_feed and row["region"]=="usa","display_only":True}
+                    for row in REGIONAL_ITEMS]+[
+                    {"symbol":i,"asset_class":category,"name":name,"region":"usa" if category=="stock" else None,
+                     "available":rt.equity_feed,"display_only":True}
+                    for i,(category,name) in INSTRUMENTS.items() if i not in US_WATCH],"push":{"enabled":push is not None}}
+
+    display_ticks = {}
+    tick_lock = asyncio.Lock()
+    tick_uncached = deque()
+
+    @app.get("/v1/desk/tick", dependencies=[Depends(auth)])
+    async def tick(symbol: str = Query(min_length=1,max_length=32)):
+        if symbol not in market.SYMBOLS:
+            if any(row["symbol"]==symbol for row in REGIONAL_ITEMS):
+                raise HTTPException(503,"Für diese Börse ist kein Kursfeed verbunden.")
+            raise HTTPException(404,"Instrument unbekannt.")
+        if symbol not in market.COINS and not rt.equity_feed:
+            raise HTTPException(503,"Für diese Börse ist kein Kursfeed verbunden.")
+        async with tick_lock:
+            now = asyncio.get_running_loop().time()
+            entry = display_ticks.get(symbol)
+            if entry and now-entry[0] < entry[2]:
+                data = entry[1]
+            else:
+                while tick_uncached and now-tick_uncached[0]>=60:
+                    tick_uncached.popleft()
+                if len(tick_uncached)>=55:
+                    raise HTTPException(429,"Kursabfragelimit erreicht.")
+                tick_uncached.append(now)
+                try:
+                    data = await market.fetch_display_tick(symbol)
+                    ttl=30 if data.get("market_open") is False else 4
+                except market.DataUnavailable:
+                    data=None
+                    ttl=12
+                if len(display_ticks)>=128 and symbol not in display_ticks:
+                    display_ticks.pop(next(iter(display_ticks)))
+                display_ticks[symbol]=(now,data,ttl)
+        if data is None:
+            raise HTTPException(503,"Kein bestätigter neuer Kurs verfügbar.")
+        return data
 
     @app.get("/v1/desk/events", dependencies=[Depends(auth)])
     async def events(after:int=Query(default=0,ge=0)):

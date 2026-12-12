@@ -1,5 +1,5 @@
 import React,{useEffect,useMemo,useRef,useState} from 'react';
-import {AccessibilityInfo,Alert,Animated,KeyboardAvoidingView,Linking,Modal,Platform,Pressable,ScrollView,StyleSheet,Switch,Text,TextInput,View,useColorScheme,useWindowDimensions} from 'react-native';
+import {AccessibilityInfo,Alert,Animated,AppState,KeyboardAvoidingView,Linking,Modal,Platform,Pressable,ScrollView,StyleSheet,Switch,Text,TextInput,View,useColorScheme,useWindowDimensions} from 'react-native';
 import {Ionicons} from '@expo/vector-icons';
 import {SafeAreaProvider,SafeAreaView} from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -30,15 +30,104 @@ const signed=(n,d=2)=>validNum(n)?(n>0?'+':'')+metric(n,d):'—';
 const money=(n,c='')=>validNum(n)?signed(n)+(c?' '+c:''):'—';
 const percent=n=>validNum(n)?metric(n*100)+' %':'—';
 const markets={crypto:'Krypto',stock:'Aktien',etf:'ETFs'};
-const feedLabel=q=>({live_single_venue:'Letzter IEX-Handel · nur Beobachtung',market_closed:'US-Börse geschlossen · letzter verfügbarer Kurs',
-  historic:'Historischer IEX-Kurs · nur Beobachtung',stale:'IEX-Kurs nicht aktuell · nur Beobachtung'}[q?.price_status]??'');
+const regionNames={usa:'USA',europe:'Europa',asia:'Asien'};
+const feedLabel=q=>({live_single_venue:'Live-Kurs · nur '+(q?.venue??q?.source??'dieser Handelsplatz'),
+  market_closed:'Börse geschlossen · letzter verfügbarer Kurs',
+  historic:'Letzter historischer Kurs',stale:'Kurs nicht aktuell'}[q?.price_status]??'');
+const quoteFallback=item=>item?.available===false?'Kein Kursfeed für diesen Titel verbunden.':'Noch kein bestätigter Kurs verfügbar.';
+
+function useMarketSelection(s){
+  const [type,setType]=useState('crypto'),[region,setRegion]=useState('usa'),[query,setQuery]=useState('');
+  const [symbol,setSymbol]=useState(''),[page,setPage]=useState(0);
+  const catalog=useMemo(()=>supported(s),[s.instruments,s.supported_symbols]);
+  const inCategory=catalog.filter(i=>i.asset_class===type&&
+    (type!=='stock'||!s.regional_universe||Number.isInteger(i.rank)));
+  const hasRegions=inCategory.some(i=>i.region in regionNames);
+  const term=query.trim().toLocaleLowerCase('de');
+  const filtered=inCategory.filter(i=>(!hasRegions||i.region===region||(!i.region&&region==='usa'))&&
+    (!term||[i.symbol,i.ticker,i.name,i.label].some(x=>typeof x==='string'&&x.toLocaleLowerCase('de').includes(term))));
+  const maxPage=Math.max(0,Math.ceil(filtered.length/12)-1), currentPage=Math.min(page,maxPage);
+  const displayed=filtered.slice(currentPage*12,(currentPage+1)*12);
+  return {type,region,query,catalog,hasRegions,filtered,displayed,currentPage,maxPage,universe:s.regional_universe,
+    selection:displayed.find(i=>i.symbol===symbol)??displayed[0],
+    setType:t=>{setType(t);setQuery('');setPage(0);setSymbol('');},
+    setRegion:r=>{setRegion(r);setQuery('');setPage(0);setSymbol('');},
+    setQuery:q=>{setQuery(q);setPage(0);setSymbol('');},setSymbol,setPage};
+}
+
+function MarketSelector({colors,market:m}){
+  return <>
+    <View style={st.tabs}>{Object.entries(markets).filter(([id])=>m.catalog.some(i=>i.asset_class===id)).map(([id,label])=>
+      <Btn key={id} {...{colors,label}} selected={m.type===id} onPress={()=>m.setType(id)}/>)}</View>
+    {m.hasRegions?<View style={st.tabs}>{Object.entries(regionNames).map(([id,label])=>
+      <Btn key={id} {...{colors,label}} selected={m.region===id} onPress={()=>m.setRegion(id)}/>)}</View>:null}
+    {m.hasRegions&&m.universe?<Txt colors={colors} muted>ACWI-Auswahl nach Fondsgewicht · Stand {m.universe.as_of}</Txt>:null}
+    {m.hasRegions?<TextInput value={m.query} onChangeText={m.setQuery} placeholder="Aktienname oder Kürzel suchen"
+      placeholderTextColor={colors.muted} accessibilityLabel="Aktien suchen" autoCorrect={false}
+      style={{borderRadius:12,borderWidth:1,borderColor:colors.line,color:colors.ink,paddingHorizontal:12,paddingVertical:9}}/>:null}
+    {m.displayed.length?<View style={st.tabs}>{m.displayed.map(item=><Btn key={item.symbol} {...{colors}}
+      label={item.ticker??item.symbol} selected={m.selection?.symbol===item.symbol} onPress={()=>m.setSymbol(item.symbol)}/>)}</View>:
+      <Txt colors={colors} muted>Keine Titel gefunden.</Txt>}
+    {m.maxPage>0?<View style={st.tabs}>
+      <Btn {...{colors}} label="Zurück" disabled={m.currentPage===0} onPress={()=>m.setPage(m.currentPage-1)}/>
+      <Txt colors={colors} muted>{m.currentPage+1}/{m.maxPage+1} · {m.filtered.length} Titel</Txt>
+      <Btn {...{colors}} label="Weiter" disabled={m.currentPage===m.maxPage} onPress={()=>m.setPage(m.currentPage+1)}/>
+    </View>:null}
+  </>;
+}
+
+function useDisplayedTick(readTick,selected,enabled){
+  const [result,setResult]=useState(null);
+  useEffect(()=>{
+    if(!readTick||!selected||!enabled)return;
+    let active=true,foreground=!['background','inactive'].includes(AppState.currentState),timer,inFlight=false;
+    const run=async()=>{
+      if(!active||!foreground||inFlight)return;
+      inFlight=true;
+      let delay=10000;
+      try{
+        const q=await readTick(selected);
+        if(!active||!foreground)return;
+        if(q?.symbol!==selected||q.verified!==true||!validNum(q.price)||q.price<=0||
+           !Number.isFinite(Date.parse(q.as_of)))throw new Error('Unbestätigter Kurs');
+        setResult({symbol:selected,readTick,q});
+        delay=q.market_open===false?30000:5000;
+      }catch{if(active&&foreground)setResult({symbol:selected,readTick,q:null});}
+      finally{inFlight=false;if(active&&foreground)timer=setTimeout(run,delay);}
+    };
+    void run();
+    const sub=AppState.addEventListener('change',next=>{
+      foreground=next==='active';
+      clearTimeout(timer);
+      if(foreground)void run();else setResult(null);
+    });
+    return ()=>{active=false;clearTimeout(timer);sub.remove();};
+  },[readTick,selected,enabled]);
+  return enabled&&result?.symbol===selected&&result.readTick===readTick?result.q:null;
+}
+
+function MarketPrice({colors,selection,tick,saved}){
+  if(!selection)return null;
+  const q=tick??saved;
+  return <>
+    <Txt colors={colors} bold>{selection.name??selection.label??selection.symbol}{selection.exchange?' · '+selection.exchange:''}{q?' · '+metric(q.price)+' '+q.currency:''}</Txt>
+    {q?<Txt colors={colors} muted>{(tick?feedLabel(q):'Letzter gespeicherter Kurs')+' · '+plain(q.source,'Quelle nicht angegeben')+' · '+stamp(q.as_of)+' (Wien)'}</Txt>:
+      <Txt colors={colors} muted>{quoteFallback(selection)}</Txt>}
+  </>;
+}
 const supported=s=>{
-  const list=seqArray(s.instruments).filter(i=>typeof i?.symbol==='string'&&i.symbol.length<=16);
+  const list=seqArray(s.instruments).filter(i=>typeof i?.symbol==='string'&&i.symbol.length<=32);
   return list.length?list:seqArray(s.supported_symbols).filter(sym=>typeof sym==='string').map(symbol=>({symbol,asset_class:'crypto',available:true}));
 };
 const roleOf=(id,agents)=>agents.find(a=>a?.id===id)??{id,name:id==='user'?'Du':AGENT_STYLE[id]?.name??'Desk'};
 const colorOf=agent=>AGENT_STYLE[agent?.id]?.color??'#6A668A';
 const runStatus=a=>/^(running|analyzing|working|analysiert)$/i.test(String(a?.status));
+const agentStatusLabel=a=>a?.status==='ready'?'Bereit · beobachtet':
+  a?.status==='queued'?'Auftrag wartet':
+  a?.status==='offline'?'Dienst nicht erreichbar':
+  a?.status==='analyzing'&&a.activity_symbol?'Analysiert '+a.activity_symbol:
+  statusText(a?.status);
+
 const openSource=url=>{
   try{const u=new URL(url);if(u.protocol==='https:'&&!u.username&&!u.password)void Linking.openURL(u.href).catch(()=>{});}catch{}
 };
@@ -63,7 +152,7 @@ export default function DeskV2Panel({legacy}){
   useEffect(()=>{setUrl(desk.url);},[desk.url]);
   const s=desk.snapshot,agents=seqArray(s?.agents).filter(a=>a?.id&&a.name);
   const networkOkay=['live','polling'].includes(desk.connection),actionOkay=networkOkay&&s?.health?.db===true&&!desk.busy;
-  const chatOkay=actionOkay&&s?.health?.queue===true;
+  const chatOkay=actionOkay&&s?.health?.queue===true&&s?.health?.worker!==false;
   const queueOkay=chatOkay&&s.running===true;
   const notify=(title,message,action)=>Alert.alert(title,message,[{text:'Abbrechen',style:'cancel'},{text:'Bestätigen',onPress:action}]);
   function focusAgent(agent){setSelected(agent.id);setPage('agents');}
@@ -75,6 +164,8 @@ export default function DeskV2Panel({legacy}){
         <Txt colors={colors} bold>{desk.loading?'Verbindung wird geladen …':!desk.connected?'Trading-Desk-Server nicht eingerichtet':DESK_CONNECTION_STATES[desk.connection]}</Txt></View>
       <Txt colors={colors} muted>{s?('Modus: '+(s.mode==='observe'?'Beobachtung':'Paper Trading')+' · '+(s.running?'Serverbetrieb aktiv':'Serverbetrieb pausiert')):'Vorgesehen: Paper Trading · kein Echtgeldmodus'}</Txt>
       {s?.updated_at?<Txt colors={colors} muted>Serverstand: {stamp(s.updated_at)} (Wien){!networkOkay?' · gespeichert / nicht aktuell':''}</Txt>:null}
+      {networkOkay&&s?.running&&s.health?.worker===false?<Txt colors={colors} color={colors.red}>Auftragsdienst nicht erreichbar. Kurse und Aufträge werden getrennt geprüft.</Txt>:null}
+      {networkOkay&&s?.work?.schedule_blocked?<Txt colors={colors} color={colors.yellow}>Zu viele offene Aufträge. Der Server arbeitet zuerst die Warteschlange ab.</Txt>:null}
       {desk.error?<Txt accessibilityLiveRegion="polite" colors={colors} color={colors.red}>{desk.error}</Txt>:null}
     </Panel>
     {!desk.connected&&!desk.loading?<Panel title="Verbindung einrichten" colors={colors}>
@@ -98,7 +189,7 @@ export default function DeskV2Panel({legacy}){
         <Btn {...{colors}} label="Erneut verbinden" disabled={desk.busy} onPress={()=>void desk.refresh()}/>
       </Panel>:null}
       {s&&page==='desk'?<DeskRoom {...{...actions,desk,s,agents,queueOkay,focusAgent,networkOkay}}/>:null}
-      {s&&page==='dashboard'?<Dashboard {...{colors,s}}/>:null}
+      {s&&page==='dashboard'?<Dashboard {...{colors,s,desk,networkOkay}}/>:null}
       {s&&page==='agents'?<Roles {...{...actions,desk,s,agents,selected,setSelected,actionOkay,messageAgent}}/>:null}
       {s?<Chat {...{colors,desk,agents,target,setTarget,queueOkay:chatOkay}} visible={page==='chat'} onClose={()=>setPage('desk')}/>:null}
       {s&&page==='portfolio'?<Portfolio {...{colors,s}}/>:null}
@@ -159,16 +250,12 @@ function ConnectionFields({url,token,setUrl,setToken,desk,colors}){
   </>;
 }
 function DeskRoom({colors,desk,s,agents,queueOkay,focusAgent,networkOkay,notify}){
-  const [symbol,setSymbol]=useState('');
   const {width,fontScale}=useWindowDimensions();
   const wide=width>=370&&fontScale<=1.05;
   const pending=useRef(null);
-  const [type,setType]=useState('crypto');
-  const catalog=supported(s);
-  const choices=catalog.filter(i=>i.asset_class===type).slice(0,40);
-  const symbols=choices.map(i=>i.symbol);
-  const listed=choices.find(i=>i.symbol===symbol)??choices[0];
-  const selected=symbols.includes(symbol)?symbol:symbols[0]??'';
+  const market=useMarketSelection(s),listed=market.selection,selected=listed?.symbol??'';
+  const saved=seqArray(s.quotes).find(q=>q?.symbol===selected);
+  const tick=useDisplayedTick(desk.readTick,selected,networkOkay&&s.market_tick===true&&listed?.available!==false);
   const recent=deskMessages(desk.events);
   const daylight=deskLight(new Date().toISOString());
   const last=recent.at(-1), actor=last?roleOf(last.payload?.actor==='user'?'user':last.actor,agents):null;
@@ -198,19 +285,16 @@ function DeskRoom({colors,desk,s,agents,queueOkay,focusAgent,networkOkay,notify}
           <Txt colors={colors} bold style={st.agentName}>{a.name}</Txt>
           <View style={[st.agentStatus,{backgroundColor:colors.bg}]}>
             <View accessible={false} style={[st.statusDot,{backgroundColor:active?colors.green:colors.muted}]}/>
-            <Txt colors={colors} muted style={st.agentStatusText}>{statusText(a.status)}</Txt>
+            <Txt colors={colors} muted style={st.agentStatusText}>{agentStatusLabel(a)}</Txt>
           </View>
         </Pressable>;
       })}</View>
       {!agents.length?<Txt colors={colors} muted>Der Server hat keine Rollen gemeldet.</Txt>:null}
       {last&&actor?<View style={[st.bubble,{backgroundColor:colors.tile}]}><Txt colors={colors} color={colors===dark?roleTint(actor.id):colors.purple} bold>
         {actor.name} · {stamp(last.at)}</Txt><Txt colors={colors}>{eventText(last)}</Txt></View>:null}
-      <View style={st.tabs}>{Object.entries(markets).filter(([id])=>catalog.some(i=>i.asset_class===id)).map(([id,label])=><Btn key={id} {...{colors}} label={label}
-        selected={type===id} onPress={()=>{setType(id);setSymbol('');}}/>)}</View>
-      {symbols.length?<View style={st.tabs}>{symbols.map(sym=><Btn key={sym} {...{colors}} label={sym} selected={sym===selected}
-        onPress={()=>{if(pending.current?.symbol!==sym)pending.current=null;setSymbol(sym);}}/>)}</View>:null}
+      <MarketSelector {...{colors,market}}/>
+      <MarketPrice {...{colors,selection:listed,tick,saved}}/>
       <Btn {...{colors}} label="Analyse am Server planen" disabled={!queueOkay||!selected||listed?.available===false} onPress={runAnalysis}/>
-      {listed?.available===false?<Txt colors={colors} muted>US-Aktien und US-ETFs: Der IEX-Kurszugang ist noch nicht verbunden.</Txt>:null}
       {!queueOkay?<Txt colors={colors} muted>Neue Analysen brauchen einen erreichbaren, laufenden Desk mit Warteschlange.</Txt>:null}
     </Panel>
     <Decision colors={colors} decision={s.decision} agents={agents}/>
@@ -258,17 +342,13 @@ function Decision({colors,decision,agents}){
     </>}
   </Panel>;
 }
-function Dashboard({colors,s}){
-  const p=normalizedPortfolio(s.portfolio),quotes=seqArray(s.quotes).slice(0,30);
-  const [symbol,setSymbol]=useState('');
-  const [type,setType]=useState('crypto');
-  const catalog=supported(s);
-  const visible=catalog.filter(i=>i.asset_class===type);
-  const selection=visible.find(i=>i.symbol===symbol)??visible[0];
-  const q=quotes.find(item=>item?.symbol===selection?.symbol);
+function Dashboard({colors,s,desk,networkOkay}){
+  const p=normalizedPortfolio(s.portfolio),market=useMarketSelection(s),selection=market.selection;
+  const q=seqArray(s.quotes).find(item=>item?.symbol===selection?.symbol);
+  const tick=useDisplayedTick(desk.readTick,selection?.symbol,networkOkay&&s.market_tick===true&&selection?.available!==false);
   return <>
     <Panel title="Dashboard" colors={colors}>
-      <Txt colors={colors} muted>{s.mode==='paper'?'Nur virtuelles Kapital.':'Beobachtung · keine neuen Paper-Aufträge.'} Keine Live-Kurszusage.</Txt>
+      <Txt colors={colors} muted>{s.mode==='paper'?'Nur virtuelles Kapital.':'Beobachtung · keine neuen Paper-Aufträge.'}</Txt>
       <Metrics colors={colors} items={[
         ['Gesamtvermögen',money(p.equity,p.currency)],['Tagesergebnis',money(p.day_pnl,p.currency)],['Kontostand',money(p.cash,p.currency)],
         ['Realisiert',money(p.realized_pnl,p.currency)],['Unrealisiert',money(p.unrealized_pnl,p.currency)],['Gebühren',money(p.fees,p.currency)],
@@ -277,16 +357,11 @@ function Dashboard({colors,s}){
       <Txt colors={colors} bold>Kapitalentwicklung</Txt><LineChart colors={colors} values={finiteCurve(p.equity_curve)}/>
     </Panel>
     <Panel title="Marktübersicht" colors={colors}>
-      <View style={st.tabs}>{Object.entries(markets).filter(([id])=>catalog.some(i=>i.asset_class===id)).map(([id,label])=><Btn key={id} {...{colors}} label={label}
-          selected={id===type} onPress={()=>{setType(id);setSymbol('');}}/>)}</View>
-      {visible.length?<View style={st.tabs}>{visible.map(item=><Btn key={item.symbol} {...{colors}} label={item.symbol}
-        selected={selection?.symbol===item.symbol} onPress={()=>setSymbol(item.symbol)}/>)}</View>:null}
-      {!q?<Txt colors={colors} muted>{selection?.available===false?'IEX-Kurszugang noch nicht verbunden.':'Noch keine bestätigten Kursdaten für dieses Symbol.'}</Txt>:null}
-      {q?<><Txt colors={colors} bold>{q.symbol} · {money(q.price,q.currency)}</Txt>
-        {q.display_only?<Txt colors={colors} muted>{feedLabel(q) || 'Nur Marktbeobachtung. Keine Order.'}</Txt>:null}
-        <Txt colors={colors} muted>{plain(q.source,'Quelle nicht angegeben')} · {stamp(q.as_of)} (Wien)</Txt>
-        {q.source_url?<Btn {...{colors}} label="Originalquelle öffnen" role="link" onPress={()=>openSource(q.source_url)}/>:null}
-        <Candles colors={colors} rows={q.candles}/></>:null}
+      <MarketSelector {...{colors,market}}/>
+      <MarketPrice {...{colors,selection,tick,saved:q}}/>
+      {(tick?.source_url||q?.source_url)?<Btn {...{colors}} label="Originalquelle öffnen" role="link"
+        onPress={()=>openSource(tick?.source_url??q.source_url)}/>:null}
+      {q?.candles?.length?<Candles colors={colors} rows={q.candles}/>:null}
     </Panel>
     {s.decision?<Decision colors={colors} decision={s.decision} agents={seqArray(s.agents)}/>:null}
   </>;
@@ -331,7 +406,7 @@ function Roles({colors,desk,s,agents,selected,setSelected,actionOkay,messageAgen
       <View style={st.agentIntroCopy}>
         <Txt colors={colors} bold style={st.agentIntroName}>{active.name}</Txt>
         {roleDesign[active.id]?.detail?<Txt colors={colors} muted>{roleDesign[active.id].detail}</Txt>:null}
-        <Txt colors={colors} muted style={st.agentStatusText}>{statusText(active.status)} · {stamp(active.updated_at)} (Wien)</Txt>
+        <Txt colors={colors} muted style={st.agentStatusText}>{agentStatusLabel(active)} · Letztes Ergebnis: {stamp(active.updated_at)} (Wien)</Txt>
       </View>
     </View>
       <Btn {...{colors}} label={active.name+' ansprechen'} onPress={()=>messageAgent(active.id)}/>

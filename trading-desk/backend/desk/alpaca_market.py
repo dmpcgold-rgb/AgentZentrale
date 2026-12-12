@@ -6,6 +6,7 @@ no broker order URLs, never upgrades a subscription and never requests SIP.
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from math import isfinite
@@ -40,6 +41,11 @@ INSTRUMENTS = {
     "IWV": ("etf","iShares Russell 3000 ETF"), "IWM": ("etf","iShares Russell 2000 ETF"),
     "GLD": ("etf","SPDR Gold Shares"), "VEA": ("etf","Vanguard FTSE Developed Markets ETF"),
 }
+
+REGIONAL_CATALOG=json.loads(Path(__file__).with_name("regional_equities.json").read_text(encoding="utf-8"))
+REGIONAL_ITEMS=tuple(REGIONAL_CATALOG["items"])
+US_WATCH=tuple(row["symbol"] for row in REGIONAL_ITEMS if row["region"]=="usa")
+INSTRUMENTS.update({r["symbol"]:("stock",r["name"]) for r in REGIONAL_ITEMS if r["region"]=="usa"})
 
 
 class EquityUnavailable(Exception):
@@ -140,7 +146,7 @@ def _bars(payload,symbol,history_end):
     return bars[-96:]
 
 
-async def fetch_equity(symbol: str, *, client=None, config: Config | None = None, now: datetime | None = None):
+async def fetch_equity(symbol: str, *, client=None, config: Config | None = None, now: datetime | None = None, price_only: bool = False):
     if symbol not in INSTRUMENTS:
         raise EquityUnavailable("US-Aktie bzw. US-ETF wird nicht unterstützt.")
     cfg=Config.from_env() if config is None else config
@@ -155,25 +161,32 @@ async def fetch_equity(symbol: str, *, client=None, config: Config | None = None
     try:
         # The Basic plan may restrict the latest 15 minutes of historical
         # bars even while the latest-trades endpoint serves live IEX prints.
-        clock_response,bars_response,trade_response=await asyncio.gather(
-            get(CLOCK),
-            get(API+"/bars", {"symbols":symbol,"feed":"iex","timeframe":"1Hour",
-                "start":_iso(historical_end-timedelta(days=35)),"end":_iso(historical_end),
-                "sort":"desc","adjustment":"raw","limit":BARS_LIMIT}),
-            get(API+f"/{symbol}/trades/latest",{"feed":"iex"}),
-        )
+        trade_url=API+f"/{symbol}/trades/latest"
+        if price_only:
+            clock_response,trade_response=await asyncio.gather(get(CLOCK),get(trade_url,{"feed":"iex"}))
+            bars_response=None
+        else:
+            clock_response,bars_response,trade_response=await asyncio.gather(
+                get(CLOCK),
+                get(API+"/bars", {"symbols":symbol,"feed":"iex","timeframe":"1Hour",
+                    "start":_iso(historical_end-timedelta(days=35)),"end":_iso(historical_end),
+                    "sort":"desc","adjustment":"raw","limit":BARS_LIMIT}),
+                get(trade_url,{"feed":"iex"}),
+            )
         clock=_json(clock_response)
         clock_ts=_stamp(clock.get("timestamp"))
         if abs((clock_ts-current).total_seconds())>60 or type(clock.get("is_open")) is not bool:
             raise EquityUnavailable("US-Börsenkalender liefert keinen verlässlichen Status.")
         local_clock=clock_ts.astimezone(NY)
         market_open=clock["is_open"] and local_clock.weekday()<5 and time(9,30)<=local_clock.time()<time(16)
-        bars=_bars(_json(bars_response),symbol,historical_end)
+        bars=_bars(_json(bars_response),symbol,historical_end) if bars_response is not None else []
         latest_payload=_json(trade_response)
         if latest_payload.get("symbol")!=symbol:
             raise EquityUnavailable("IEX-Antwort gehört nicht eindeutig zum gewählten Instrument.")
         trade=latest_payload.get("trade")
         if trade is None:
+            if not bars:
+                raise EquityUnavailable("Kein bestätigter IEX-Handel für dieses Symbol.")
             # No qualifying latest IEX print. Keep the actual last available
             # closed bar but never imply an official exchange closing price.
             observed_at=_stamp(bars[-1]["time"])+timedelta(seconds=INTERVAL_SECONDS)
