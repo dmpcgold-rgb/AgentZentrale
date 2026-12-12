@@ -36,6 +36,7 @@ INSTRUMENTS = {
     "AMZN": ("stock","Amazon"), "GOOGL": ("stock","Alphabet"),
     "META": ("stock","Meta"), "AMD": ("stock","AMD"),
     "TSLA": ("stock","Tesla"), "BRK.B": ("stock","Berkshire Hathaway B"),
+    "URTH": ("etf","iShares MSCI World ETF (USD)"),
     "VOO": ("etf","Vanguard S&P 500 ETF"), "VTI": ("etf","Vanguard Total Stock Market ETF"),
     "VT": ("etf","Vanguard Total World Stock ETF"),
     "IWV": ("etf","iShares Russell 3000 ETF"), "IWM": ("etf","iShares Russell 2000 ETF"),

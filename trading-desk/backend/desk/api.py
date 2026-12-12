@@ -478,7 +478,9 @@ def create_app(store, token, *, provider=market.fetch_quote, redis_url=None, wor
                     for row in REGIONAL_ITEMS]+[
                     {"symbol":i,"asset_class":category,"name":name,"region":"usa" if category=="stock" else None,
                      "available":rt.equity_feed,"display_only":True}
-                    for i,(category,name) in INSTRUMENTS.items() if i not in US_WATCH],"push":{"enabled":push is not None}}
+                    for i,(category,name) in INSTRUMENTS.items() if i not in US_WATCH]+[
+                    {"symbol":"EUNL:XETR","ticker":"EUNL","name":"iShares Core MSCI World UCITS ETF",
+                     "asset_class":"etf","exchange":"Xetra","currency":"EUR","available":False,"display_only":True}],"push":{"enabled":push is not None}}
 
     display_ticks = {}
     tick_lock = asyncio.Lock()
@@ -487,7 +489,7 @@ def create_app(store, token, *, provider=market.fetch_quote, redis_url=None, wor
     @app.get("/v1/desk/tick", dependencies=[Depends(auth)])
     async def tick(symbol: str = Query(min_length=1,max_length=32)):
         if symbol not in market.SYMBOLS:
-            if any(row["symbol"]==symbol for row in REGIONAL_ITEMS):
+            if symbol=="EUNL:XETR" or any(row["symbol"]==symbol for row in REGIONAL_ITEMS):
                 raise HTTPException(503,"Für diese Börse ist kein Kursfeed verbunden.")
             raise HTTPException(404,"Instrument unbekannt.")
         if symbol not in market.COINS and not rt.equity_feed:

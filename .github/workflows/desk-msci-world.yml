@@ -1,0 +1,49 @@
+name: Add both MSCI World listings to Trading Desk
+'on':
+  push:
+    branches: [agentzentrale/desk-msci-world-etfs]
+    paths: ['.github/workflows/desk-msci-world.yml']
+permissions:
+  contents: read
+jobs:
+  deploy-world-etf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    concurrency:
+      group: oracle-agentzentrale-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate backend syntax
+        run: python3 -m compileall -q trading-desk/backend/desk
+      - name: Apply MSCI World listings to isolated Desk
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+            echo ORACLE_ACCESS_NOT_CONFIGURED; exit 1
+          fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+          tar -C trading-desk/backend/desk -cf "$tmp/code.tar" api.py market.py alpaca_market.py regional_equities.json
+          {
+            cat trading-desk/ops/verify-and-deploy-world-etf.sh
+            echo "receive_payload <<'DESK_PAYLOAD_END'"
+            base64 "$tmp/code.tar"
+            echo 'DESK_PAYLOAD_END'
+            echo 'deploy'
+          } > "$tmp/deploy"
+          set +e
+          timeout 600 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n bash -c '"'"'set -eu; umask 077; f=$(mktemp); trap "rm -f -- $f" EXIT; cat >"$f"; bash "$f" </dev/null'"'"'' < "$tmp/deploy" > "$tmp/report" 2> "$tmp/error"
+          status=$?
+          set -e
+          grep -Ex '(DESK_[A-Z_]+|EXISTING_AGENT_AND_WESTBAHN_UNCHANGED)' "$tmp/report" || true
+          exit "$status"
