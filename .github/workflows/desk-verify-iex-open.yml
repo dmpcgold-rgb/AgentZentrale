@@ -1,0 +1,80 @@
+name: Verify free US IEX live quotes
+'on':
+  push:
+    branches: [agentzentrale/verify-iex-open-20261214]
+    paths: ['.github/workflows/desk-verify-iex-open.yml']
+permissions:
+  contents: read
+concurrency:
+  group: oracle-agentzentrale-deploy
+  cancel-in-progress: false
+jobs:
+  verify-iex:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read private Desk live quote status
+        shell: bash
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          ORACLE_KNOWN_HOSTS: ${{ secrets.ORACLE_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$ORACLE_HOST" || -z "$ORACLE_SSH_KEY" || -z "$ORACLE_KNOWN_HOSTS" ]]; then
+            echo IEX_SERVER_ACCESS_UNAVAILABLE; exit 1
+          fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$tmp/key"
+          printf '%s\n' "$ORACLE_KNOWN_HOSTS" > "$tmp/known"
+          set +e
+          timeout 70 ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o ConnectTimeout=12 "${ORACLE_USER:-ubuntu}@$ORACLE_HOST" 'sudo -n python3 -' > "$tmp/report" 2> "$tmp/error" <<'PY'
+          import json
+          from datetime import datetime, timezone
+          from pathlib import Path
+          from urllib.request import build_opener, ProxyHandler, Request
+          def probe():
+              token=Path("/opt/agentzentrale-desk-v2/secrets/desk_token").read_text().strip()
+              if not token:
+                  raise ValueError()
+              opener=build_opener(ProxyHandler({}))
+              def get(path):
+                  req=Request("http://127.0.0.1:8894"+path, headers={"Authorization":"Bearer "+token}, method="GET")
+                  with opener.open(req,timeout=12) as res:
+                      return json.load(res)
+              state=get("/v1/desk/state")
+              count=sum(bool(i.get("available") and i.get("region")=="usa" and i.get("rank")) for i in state["instruments"])
+              print(f"IEX_ENABLED_US_COUNT {count}")
+              for symbol in ("AAPL","MSFT","SPY"):
+                  try:
+                      q=get("/v1/desk/tick?symbol="+symbol)
+                      m=q.get("market_open")
+                      market="OPEN" if m is True else "CLOSED" if m is False else "UNKNOWN"
+                      source=q.get("source")=="Alpaca Basic · IEX"
+                      try:
+                          dt=datetime.fromisoformat(q["as_of"].replace("Z","+00:00"))
+                          age=(datetime.now(timezone.utc)-dt).total_seconds()
+                          age_text=str(int(age)) if -86400<age<8640000 else "UNKNOWN"
+                      except (TypeError,KeyError,ValueError,AttributeError):
+                          age=None
+                          age_text="UNKNOWN"
+                      live=q.get("price_status")=="live_single_venue" and m is True and source and q.get("symbol")==symbol and q.get("verified") is True and age is not None and 0<=age<=120
+                      outcome="LIVE" if live else "NOT_VERIFIED"
+                      print(f"IEX_EXAMPLE {symbol} {outcome} {market} {'IEX' if source else 'UNCONFIRMED'} {age_text}")
+                  except Exception:
+                      print(f"IEX_EXAMPLE {symbol} NOT_VERIFIED UNKNOWN UNCONFIRMED UNKNOWN")
+          try:
+              probe()
+          except Exception:
+              print("IEX_DESK_GET_FAILED")
+              raise SystemExit(1)
+          PY
+          status=$?
+          set -e
+          grep -Ex 'IEX_ENABLED_US_COUNT [0-9]+|IEX_EXAMPLE (AAPL|MSFT|SPY) (LIVE|NOT_VERIFIED) (OPEN|CLOSED|UNKNOWN) (IEX|UNCONFIRMED) (-?[0-9]+|UNKNOWN)|IEX_DESK_GET_FAILED' "$tmp/report" || true
+          if [[ "$status" != 0 ]]; then echo "IEX_PROBE_FAILED $status"; fi
+          exit "$status"
